@@ -166,7 +166,7 @@ object LensSpec {
             top = 340f,
             bottom = 520f,
             elementCount = 4,
-            wearProfile = listOf(78, 12, 38, 22, 62),
+            wearProfile = listOf(78, 12, 38, 22, 68),
             mountRepaired = true,
             oisRepaired = false,
         ),

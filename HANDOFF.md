@@ -44,6 +44,10 @@
 - `app/src/main/java/com/example/lensinspect/content/HomeStage.kt` — 三窗口入口 + 共享状态 + 验货台绘制
   - `HomeStage()`：创建 3 个 AttachmentPanel，持有选中机型 / 覆盖率 / 报告 / 验货历史
   - `ModelLibraryPanel()` 左窗、`InspectionBench()` 中窗、`InspectionReportPanel()` 右窗、`SidePanel()` 侧栏壳
+- `content/InspectionRecordV2.kt` — 报告记录 schema v2（含时间戳/分区明细/verdict/结论句）+ `verdictOf()`/`conclusionOf()`/`projectWear()` 纯函数
+- `content/HistoryStore.kt` — `history.json` 落盘（org.json，无新依赖）、损坏备份降级、50 条上限、`StateFlow` 暴露
+- `content/ReportExport.kt` — 生成 `filesDir/reports/inspection-*.txt/.json`，FileProvider + `ACTION_SEND_MULTIPLE`，无接收方降级返回目录
+- `app/src/main/res/xml/file_paths.xml` + `AndroidManifest.xml` 的 FileProvider 声明
 - `app/src/main/java/com/example/lensinspect/content/LensSpec.kt` — 数据模型与触觉参数
 - `run-emulator.ps1` — 启动模拟器 + 安装 APK + 拉起应用（后台常驻）
 
@@ -52,7 +56,7 @@
 |---|---|
 | 72 | `READ_THRESHOLD = 0.22f` |
 | 82 `HomeStage()` | 3 个 AttachmentPanel + `initial`/`update` 双写位姿：左 (-0.64, 1.35, -1.30, yaw 22°)、中 (0, 1.35, -1.25)、右 (0.64, 1.35, -1.30, yaw -22°)，面板 680×1650 / 1650×1210 / 680×1650 |
-| 96 `generateReport()` | 生成报告 + 归档历史；**先 `history.removeAll { it.modelKey == model.key }` 再插入队首 → 每机型只保留最新一条** |
+| 96 `generateReport()` | 生成 `InspectionRecordV2`（verdict/结论句/分区明细/`wearDeltaFromPrevious`/`newFlags`）→ `HistoryStore.add()` 落盘；不再覆盖同机型旧记录 |
 | 163 `InspectionBench()` | 中窗全部交互状态（yaw/pitch/scraping/cells/traces/locked/heal/pulse/zoom） |
 | 188 `LaunchedEffect(model.key)` | 切机型整体清空（含 yaw/pitch 归零、heal 归 1） |
 | 202 `mark()` / 222 `addScrape()` | 14px 网格哈希累积覆盖率；垂直方向吸附进 skin 带 + 采样点间 5px 插值补点 |
@@ -77,7 +81,7 @@
 | key | 名称 | 元素数 | wearProfile [M,G,A,F,O] | 拆修 | flagged 分区 |
 |---|---|---|---|---|---|
 | 24mm | 24mm 广角 | 5 | 34,10,26,18,30 | 无 | **无** |
-| 50mm | 50mm 标准 | 4 | 78,12,38,22,62 | MOUNT | MOUNT、OIS(62) |
+| 50mm | 50mm 标准 | 4 | 78,12,38,22,68 | MOUNT | MOUNT、OIS(68) |
 | 85mm | 85mm 人像 | 5 | 22,30,48,36,20 | OIS | OIS |
 | 100mm | 100mm 微距 | 6 | 12,6,70,52,24 | 无 | APERTURE |
 
@@ -95,11 +99,14 @@
 - 愈合：松手后 `Animatable` 420ms 归一，痕迹转 `traces` 淡影
 - 已读计数 + 按类别（光学件/机械件）分组清单
 - 复查标记（◉）+ 验收报告生成 + 验货历史归档
+- **报告 schema v2 + 落盘（P1）**：`history.json`（org.json，50 条上限，损坏自动备份为 `history.corrupt.<ts>.json` 并空启动）；记录含时间戳/操作员/分区明细/`verdict`/结论句/与上次对比；`force-stop` 后历史仍在
+- **左栏历史按机型分组**：`50mm 标准 2 次` 这种分组头，单组展开显示最近 3 条；每条带变化标记（`首次验货` / `较上次 +N% 磨损` / `新增复查 X` / `与上次持平`）
+- **右栏结论卡**：`PASS` 绿底 `初检通过`、`REVIEW` 警示色 `建议复查`、`INCOMPLETE` 灰 `未完成检验`；结论句 + 最多 5 行分区明细（名称 · 磨损 · 公差 · 状态）+ 复检对比条 + 5k/20k 快门三档外推
+- **报告导出**：`files/reports/inspection-<model>-<时间>.txt/.json`，FileProvider + `ACTION_SEND_MULTIPLE`；无接收方/无 Activity 时降级 Toast 出目录
 - 信息卡锁定 + 放大（zoom 1.35）+ 框外拖拽解锁
 - **镜筒 360° 水平旋转 + 俯仰 ±22°**，且 `toDesign()` 做逆变换，旋转后刮擦落点仍准确
-- 验货历史：**每机型只保留最新一条**（同 key 先删后插队首），并非完整流水
 - 触觉三种校准模式（原厂/轻磨损/拆修），`Haptic` 直发
-- 自动演示：启动 9s 后自动刮 GLASS，持续 12s（**手动测试前需等约 22s**）；刮擦时整个背景以 4.4s 一轮、`FastOutSlowInEasing` 缓慢呼吸，冷色提亮 alpha 仅 1.5%~4.0%；节奏柱和扫描带固定，校准不再触发快速视觉闪烁（预览 `shots/pulse-soft.mp4`）
+- 自动演示：进入某机型 9s 后连续刮完 5 个分区（MOUNT→GLASS→APERTURE→AF_MOTOR→OIS，约 3s 跑完）；刮擦时整个背景以 4.4s 一轮、`FastOutSlowInEasing` 缓慢呼吸，冷色提亮 alpha 仅 1.5%~4.0%；节奏柱和扫描带固定（预览 `shots/pulse-soft.mp4`）
 - 空间刮擦音频：单对象音源 + 48kHz 单声道 INT16 实时 PCM；复用分区频率、磨损、拆修参数合成不同音色，音源按分区中心横移；切换分区不重建播放器，松手后包络平滑衰减，流保留复用
 
 ## 6. 已验证结论（模拟器 emulator-5554）
@@ -134,6 +141,16 @@
 - **愈合行为**：auto demo 结束 `finishScrape()` → `strokes.clear()` + `heal.snapTo(1f)` 回弹动画，视觉轨迹消失但 coverage 状态不回退
 - **相机旋转压测**：`pico-cli capture camera move --horizontal ±60/±120 --relative` 5 轮（+60→+60→-120，共 5×3=15 次 move），全部 `tool_status=SUCCESS`；最终 `camera get` 为 `position=[0,0,0]`、`rotation=[1,0,0,0]`，APP 存活（PID 68712），READ=5/5、HISTORY=4、无 `AndroidRuntime:E` 命中 app PID
 
+**2026-11-24 P1 证据链（模拟器实跑，`TEST_EXIT=0` / `BUILD_EXIT=0`）**
+- 单测：`InspectionRecordTest` 8 例全过（verdict 三分支、单/多点结论、PASS 文案、外推单调与封顶、明细行格式）
+- **四机型四种结论**（截图）：`shots/p1-report-24mm-pass.png`（绿底 `初检通过`）、`shots/p1-report-50mm-v2.png`（`建议复查 2 处：卡口螺纹、防抖组件`）、`shots/p1-report-85mm-v2.png`（单点 `建议复查 防抖组件：拆修痕迹明显`）、`shots/p1-report-100mm-delta.png`（`建议复查 光圈叶片：磨损偏高` + 复检对比 `12% → 70%（+58）`）
+- **右栏布局**：结论卡 + 5 行明细 + 复检对比条 + 三档外推 + 底部「导出报告 / 更新报告」全部可见（裁剪图 `shots/p1-report-100mm-zoom.png`）
+- **`force-stop` 后历史仍在**：`run-as ... cat files/history.json` 显示 8 条（4 机型、含 3 条 100mm 复检链），重启后左栏分组数与 JSON 一致
+- **变化标记**：100mm 第二次全读相对前一条部分记录显示 `新增复查 光圈叶片`；对比条 `+58`；负数/持平分支在 JSON 里分别出现（`-58`、`0`）
+- **导出真实落盘**：`files/reports/inspection-50mm-20261124-184447.txt/.json`；txt 内容含结论、5 行明细、外推；模拟器无接收方 → 降级返回目录（Toast 路径）
+- **布局实测结论（重要）**：`AttachmentPanel` 680×1650 的布局画布在模拟器上只有约 1080px 高会被真正绘制，`weight(1f)`/底部对齐会把按钮推到 1531px 从而完全不可见；右栏必须「内容在前、按钮紧跟内容」，不要用 weight 顶底
+- 过程中模拟器 spatial runtime 一度卡死（`SPR-Client_Disconnected reason=4`，应用 4s 内被结束，无 Java/原生崩溃日志）；`adb reboot` 后恢复正常，**不是应用代码问题**
+
 **未执行 / 仍需真机的冒烟项**：
 - 锁定卡片后在近/远/镜筒三种位置拖拽的解锁阈值与最小误触距离（需要真机手柄）
 - 刮开+锁定+120° 视角+快速小幅拖拽 5 轮漂移/死锁计数（需真机快速拖拽精度）
@@ -151,6 +168,9 @@
 8. ~~**中窗镜筒偏白、对比度低**~~ → 已压暗本体/信息皮肤与顶部高光，增加横向明暗分区及端盖阴影；固定区域平均亮度 159.22 → 96.06（约 -40%），见 `shots/material-contrast-fix.png`
 9. `app/src/main/assets/box.usdz`（217KB）是模板遗留，代码未引用，可删
 10. Android Studio / PICO Spatial Plugin / Spatial Editor **均未安装，且确认不需要**（用户已拍板）：全程 Gradle CLI + pico-cli 构建验证；仅当需要 Layout Inspector 或真 3D 场景拼装时再装
+11. **左栏历史在 1650 画布内会超出可视区**：8 条记录、4 个分组时最后两组被面板下沿裁掉；已包 `verticalScroll`，但模拟器里没有可靠滚动手势，截图证据只能看到前几组（`shots/p1-history-100mm-zoom.png` 仅露出 24/50/85 分组与「8 条」）。真机可用手柄滚动；若要截图完整，先折叠或临时减少记录
+12. **`INCOMPLETE` 只能在自动演示途中点「生成报告」才出现**：演示约 9s 后开始、3s 内读完 5 区，用 `interact act` 的 3~4s 延迟很难卡准；本次用 `interact perform --node ... --action-id 16`（约 0.5s 延迟）在 +8.3s / +6.9s 分别拿到 4/5 与 2/5。`PASS/REVIEW/INCOMPLETE` 逻辑本身已有单测覆盖
+13. 导出目前只在模拟器验证「无接收方 → 落盘 + Toast」；真实分享面板需真机或其他有 `ACTION_SEND_MULTIPLE` 接收方的环境
 
 ## 8. 决策记录
 
@@ -226,10 +246,13 @@ SDK 实测能力（`spatial.core` 6.2.8 反编译确认）：`ModelFormat.GLTF`�
 1. `computer_use` 子代理在本机不可用 → 鼠标操作改用 PowerShell `SetCursorPos` + `mouse_event`；先 `SetProcessDpiAwareness(2)`，再 `SetWindowPos(HWND_TOPMOST, 0x43)`，窗口标题精确为 `"PICO Emulator - 6.2.1"`
 2. 模拟器窗口常被 Unity/学习通/微信遮挡；`adb screencap` 对 Spatial 层返回黑屏，只有 `pico-cli capture --spatial` 有效
 3. 模拟器相机位姿会漂移（重启后视角不同），面板可能不在视野中央；右键拖拽可调整，也可用 `pico-cli capture camera get/move/reset` 检查和恢复视角（本次相机 z=-0.595m 导致侧窗出画，后移 0.65m 后恢复三窗全景）
-4. 应用启动后 9s 自动演示、持续 12s，手动测试前等约 22s
+4. 进入机型后 9s 自动演示，约 3s 连续刮完 5 区；想拿 `INCOMPLETE` 必须在这 3s 内点生成（见 §7.12）
 5. 模拟器进程曾被后台作业杀掉；用 `run-emulator.ps1` 常驻可避免
 6. 模拟器刚启动时 `adb devices` 显示 **offline**，直接 install 会失败 → 先 `adb -s emulator-5554 wait-for-device`，再确认 `getprop sys.boot_completed = 1` 才装机
 7. `pico-cli doctor` 退出码 4 只代表有非阻塞 warn，不要当成失败重试
+8. **`pico-cli interact query --text ... --action click` 会因窗口重建拿到过期 window id，点击“成功”但界面无变化**：改用 `pico-cli interact act --package ... --text "生成报告" --action click --format json`（自带刷新/重试）。需要抢时序时用 `interact perform --package ... --node <nodeId> --action-id 16 --format json`，延迟约 0.5s
+9. 模拟器 spatial runtime 偶发卡死：应用启动 4s 内被结束、`logcat` 只有 `SPR-Client_Disconnected reason=4`、无 Java/原生崩溃 → `adb reboot` 即可恢复，别去改代码
+10. `adb shell run-as <pkg> cat files/xxx` 里的通配符不会展开，文件名要写全；JSON 可 `Out-File` 后用 `ConvertFrom-Json` 统计
 
 ## 12. 下一步（新任务从这里接）
 
@@ -237,7 +260,8 @@ SDK 实测能力（`spatial.core` 6.2.8 反编译确认）：`ModelFormat.GLTF`�
 2. ~~三窗口重构~~ → **已完成并验证**：左「机型 + 验货历史」/ 中「验货台」/ 右「分类清单 + 报告」，全部对齐布局；弧形排布实测有效（见第 3 节位姿参数）。已验证：机型切换三窗同步清空、生成报告写入右栏结论并归档到左栏历史（紧凑放大版 `shots/three-window-compact-final.png`；柔和背景与材质修复最终版 `shots/three-window-final-soft.png`；早期 `three-window-final.png` / `verify-3panel.png` 已不存在，勿再引用）
 3. ~~材质升级~~ → **已完成**：侧栏玻璃拟态（高光/暗收/光条/描边）、中窗伪 3D 精修（多层投影、环境光晕、顶部视差高光、底部冷边光、端盖金属环、台面反射）；细节卡改为紧凑横条避免压住镜身；镜筒偏白与体积感不足已在下方视觉修复中处理
 
-**当前优先级（2026-11-23 重排）**
+**当前优先级（2026-11-24 更新）**
+0. ~~**P1 证据链**~~ → **已完成**：schema v2 / `history.json` 落盘 / 分组 + 变化标记 / 结论卡 + 5 行明细 + 复检对比 / txt+json 导出 / 四机型四种 verdict；证据见 §6「P1 证据链」，提交 `P1: 证据链 —— 落盘/明细/复检对比/导出`。下一步按 `TRAE-EXEC-PLAN.md` 进 P2（三感同拍）
 1. ~~**视觉修复**~~ → **已完成并复核**：默认 `(0,0,0)` 相机下三窗完整；镜筒压暗并加强明暗分区/端盖阴影；全背景柔和呼吸替代局部闪烁（`shots/three-window-final-soft.png`）
 2. ~~空间音频~~ → **已实现并完成模拟器运行回归**：单对象音源 + 实时 PCM，五分区声像/频率/磨损参数随刮擦更新，播放/回调/停止日志齐全；三窗与报告闭环通过（`shots/spatial-audio-final.png`）。真实听感、声像定位和触觉保留真机验收，不以截图或控制器初始化代替
 3. 在新三窗口 UI 上**重测**第 6 节 5 项状态结论 + 补测第 2/3 步冒烟测试（锁定阈值、极限组合压测）

@@ -1,6 +1,7 @@
 package com.example.lensinspect.content
 
 import android.util.Log
+import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -23,10 +24,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -50,6 +54,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +79,10 @@ import com.pico.spatial.ui.platform.HandController
 import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.pico.spatial.ui.platform.LocalHandControllerHaptic
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -86,49 +95,119 @@ import kotlinx.coroutines.launch
 
 private val Accent = Color(0xFF56D6FF)
 private val Warn = Color(0xFFFF9A5C)
+private val Pass = Color(0xFF2C6B4A)
 private val TextDim = Color(0xFF93A6BE)
 private const val READ_THRESHOLD = 0.22f
 
-private data class InspectionRecord(
-    val modelKey: String,
-    val modelName: String,
-    val readCount: Int,
-    val flaggedCount: Int,
-)
+private fun verdictColor(verdict: Verdict): Color = when (verdict) {
+    Verdict.PASS -> Pass
+    Verdict.REVIEW -> Warn
+    Verdict.INCOMPLETE -> TextDim
+}
+
+/** 左栏历史条目的"与上次比"标记。 */
+private fun changeText(record: InspectionRecordV2): String = when {
+    record.newFlags.isNotEmpty() -> "新增复查 ${record.newFlags.joinToString("、")}"
+    record.wearDeltaFromPrevious == null -> "首次验货"
+    record.wearDeltaFromPrevious > 0 -> "较上次 +${record.wearDeltaFromPrevious}% 磨损"
+    record.wearDeltaFromPrevious < 0 -> "较上次 ${record.wearDeltaFromPrevious}% 磨损"
+    else -> "与上次持平"
+}
+
+private fun recordTime(record: InspectionRecordV2): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(record.timestamp))
 
 @Composable
 fun HomeStage() {
+    val context = LocalContext.current
     var modelKey by remember { mutableStateOf(LensSpec.models[1].key) }
     val model = LensSpec.byKey(modelKey)
     val coverage = remember { mutableStateMapOf<RegionId, Float>() }
-    var conclusionShown by remember { mutableStateOf(false) }
-    val history = remember { mutableStateListOf<InspectionRecord>() }
+    var lastRecord by remember { mutableStateOf<InspectionRecordV2?>(null) }
+    val store = remember(context) { HistoryStore(context) }
+    val history by store.records.collectAsState()
+    val scope = rememberCoroutineScope()
     val scrapeAudio = remember { SpatialScrapeAudio() }
     DisposableEffect(scrapeAudio) {
         onDispose(scrapeAudio::close)
+    }
+    LaunchedEffect(store) {
+        store.load()
     }
 
     fun selectModel(key: String) {
         if (key == modelKey) return
         modelKey = key
         coverage.clear()
-        conclusionShown = false
+        lastRecord = null
     }
 
     fun generateReport() {
-        val readRegions = model.regions.filter { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
-        if (readRegions.isEmpty()) return
-        conclusionShown = true
-        history.removeAll { it.modelKey == model.key }
-        history.add(
-            0,
-            InspectionRecord(
-                modelKey = model.key,
-                modelName = model.name,
-                readCount = readRegions.size,
-                flaggedCount = readRegions.count { it.flagged },
-            ),
+        val findings = model.regions.map { region ->
+            val read = (coverage[region.id] ?: 0f) >= READ_THRESHOLD
+            RegionFinding(
+                id = region.id.name,
+                name = region.id.displayName,
+                wear = region.wear,
+                toleranceMm = region.toleranceMm,
+                repaired = region.repaired,
+                read = read,
+                flagged = read && region.flagged,
+                conclusion = region.note,
+            )
+        }
+        if (findings.none { it.read }) return
+        val previous = history.firstOrNull { it.modelKey == model.key }
+        val flagged = findings.filter { it.flagged }
+        val readCount = findings.count { it.read }
+        val verdict = verdictOf(findings.size, readCount, flagged.size)
+        val previousMax = previous?.maxReadWear?.takeIf { previous.readCount > 0 }
+        val currentMax = findings.filter { it.read }.maxOfOrNull { it.wear }
+        val previousFlags = previous?.regions?.filter { it.flagged }?.map { it.id }?.toSet().orEmpty()
+        val record = InspectionRecordV2(
+            id = UUID.randomUUID().toString(),
+            modelKey = model.key,
+            modelName = model.name,
+            modelSpec = model.spec,
+            timestamp = System.currentTimeMillis(),
+            operator = "operator-01",
+            readCount = readCount,
+            totalRegions = findings.size,
+            flaggedCount = flagged.size,
+            verdict = verdict,
+            conclusionText = conclusionOf(verdict, flagged),
+            regions = findings,
+            wearDeltaFromPrevious = if (previousMax != null && currentMax != null) {
+                currentMax - previousMax
+            } else {
+                null
+            },
+            newFlags = if (previous == null) {
+                emptyList()
+            } else {
+                flagged.filter { it.id !in previousFlags }.map { it.name }
+            },
         )
+        lastRecord = record
+        scope.launch { store.add(record) }
+    }
+
+    fun exportReport(record: InspectionRecordV2) {
+        when (val result = exportInspectionReport(context, record)) {
+            is ExportResult.Fallback -> Toast.makeText(
+                context,
+                "已导出到 ${result.directory.absolutePath}",
+                Toast.LENGTH_LONG,
+            ).show()
+
+            is ExportResult.Failed -> Toast.makeText(
+                context,
+                "导出失败：${result.reason}",
+                Toast.LENGTH_LONG,
+            ).show()
+
+            is ExportResult.Shared -> Unit
+        }
     }
 
     SpatialView(
@@ -174,8 +253,10 @@ fun HomeStage() {
                 InspectionReportPanel(
                     model = model,
                     coverage = coverage,
-                    conclusionShown = conclusionShown,
+                    lastRecord = lastRecord,
+                    history = history,
                     onGenerateReport = ::generateReport,
+                    onExport = ::exportReport,
                 )
             }
         },
@@ -647,7 +728,7 @@ private fun SidePanel(
 @Composable
 private fun ModelLibraryPanel(
     selectedKey: String,
-    history: List<InspectionRecord>,
+    history: List<InspectionRecordV2>,
     onSelect: (String) -> Unit,
 ) {
     SidePanel(
@@ -655,6 +736,11 @@ private fun ModelLibraryPanel(
         title = "选择待验镜头",
         subtitle = "载入独立检测数据，开始触读",
     ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+        ) {
         LensSpec.models.forEach { item ->
             val selected = item.key == selectedKey
             val shape = RoundedCornerShape(14.dp)
@@ -730,103 +816,139 @@ private fun ModelLibraryPanel(
                 }
             }
         } else {
-            history.take(3).forEach { record ->
+            var expandedKey by remember(selectedKey) { mutableStateOf<String?>(selectedKey) }
+            val grouped = history.groupBy { it.modelKey }
+            LensSpec.models.map { it.key }.filter { grouped.containsKey(it) }.forEach { key ->
+                val records = grouped.getValue(key)
+                val expanded = key == expandedKey
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp)
+                        .padding(top = 6.dp)
                         .background(Color(0xFF0E1825), RoundedCornerShape(10.dp))
-                        .clickable { onSelect(record.modelKey) }
-                        .padding(12.dp),
+                        .clickable { expandedKey = if (expanded) null else key }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
-                        Text(text = record.modelName, color = Color.White, fontSize = 14.sp)
-                        Text(
-                            text = "已检 ${record.readCount}/5",
-                            color = TextDim,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
+                    Text(text = records.first().modelName, color = Color.White, fontSize = 15.sp)
+                    Text(
+                        text = " ${records.size} 次",
+                        color = Accent,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
-                        text = if (record.flaggedCount > 0) "复查 ${record.flaggedCount}" else "初检通过",
-                        color = if (record.flaggedCount > 0) Warn else Accent,
-                        fontSize = 12.sp,
+                        text = if (expanded) "收起" else "展开",
+                        color = TextDim,
+                        fontSize = 11.sp,
                     )
                 }
+                if (expanded) {
+                    records.take(3).forEach { record ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .background(Color(0xFF0A1520), RoundedCornerShape(8.dp))
+                                .clickable { onSelect(record.modelKey) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = recordTime(record),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = record.verdict.label,
+                                    color = verdictColor(record.verdict),
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            Text(
+                                text = "已检 ${record.readCount}/${record.totalRegions} · 复查 ${record.flaggedCount} · ${changeText(record)}",
+                                color = TextDim,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
             }
         }
 
-        Spacer(modifier = Modifier.weight(1f))
+        }
     }
-}
 
 @Composable
 private fun InspectionReportPanel(
     model: LensModel,
     coverage: Map<RegionId, Float>,
-    conclusionShown: Boolean,
+    lastRecord: InspectionRecordV2?,
+    history: List<InspectionRecordV2>,
     onGenerateReport: () -> Unit,
+    onExport: (InspectionRecordV2) -> Unit,
 ) {
     val readRegions = model.regions.filter { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
     val flaggedRegions = readRegions.filter { it.flagged }
+    val previousRecord = lastRecord?.let { current ->
+        history.firstOrNull { it.modelKey == current.modelKey && it.id != current.id }
+    }
 
     SidePanel(
         eyebrow = "03 / INSPECTION REPORT",
         title = model.name,
         subtitle = model.spec,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF0E1A28), RoundedCornerShape(14.dp))
-                .padding(16.dp),
-        ) {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    Text(text = "已读分区", color = TextDim, fontSize = 13.sp)
-                    Text(
-                        text = "${readRegions.size}/5",
-                        color = Accent,
-                        fontSize = 30.sp,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (lastRecord == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0E1A28), RoundedCornerShape(14.dp))
+                        .padding(16.dp),
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Text(text = "已读分区", color = TextDim, fontSize = 13.sp)
+                            Text(
+                                text = "${readRegions.size}/5",
+                                color = Accent,
+                                fontSize = 30.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(text = "重点复查", color = TextDim, fontSize = 13.sp)
+                            Text(
+                                text = "${flaggedRegions.size} 处",
+                                color = if (flaggedRegions.isEmpty()) Color.White else Warn,
+                                fontSize = 24.sp,
+                                modifier = Modifier.padding(top = 7.dp),
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(text = "重点复查", color = TextDim, fontSize = 13.sp)
-                    Text(
-                        text = "${flaggedRegions.size} 处",
-                        color = if (flaggedRegions.isEmpty()) Color.White else Warn,
-                        fontSize = 24.sp,
-                        modifier = Modifier.padding(top = 7.dp),
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-        RegionCategory.entries.forEach { category ->
-            val regions = model.regions.filter { it.id.category == category }
-            val readCount = regions.count { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
-            val flaggedCount = regions.count {
-                (coverage[it.id] ?: 0f) >= READ_THRESHOLD && it.flagged
-            }
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "${category.displayName}  $readCount/${regions.size}",
-                    color = if (flaggedCount > 0) Warn else Accent,
-                    fontSize = 15.sp,
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                if (flaggedCount > 0) {
-                    Text(text = "◉ $flaggedCount", color = Warn, fontSize = 13.sp)
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    RegionCategory.entries.forEach { category ->
+                        val regions = model.regions.filter { it.id.category == category }
+                        val readCount = regions.count { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
+                        Text(
+                            text = "${category.displayName} $readCount/${regions.size}",
+                            color = TextDim,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(end = 14.dp),
+                        )
+                    }
                 }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            regions.forEach { region ->
+                Spacer(modifier = Modifier.height(10.dp))
+            model.regions.forEach { region ->
                 val read = (coverage[region.id] ?: 0f) >= READ_THRESHOLD
                 val marker = when {
                     read && region.flagged -> "◉ 复查"
@@ -836,10 +958,10 @@ private fun InspectionReportPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = region.id.displayName, color = Color.White, fontSize = 14.sp)
+                    Text(text = region.id.displayName, color = Color.White, fontSize = 13.sp)
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = marker,
@@ -848,80 +970,193 @@ private fun InspectionReportPanel(
                             read -> Accent
                             else -> TextDim
                         },
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-
-        if (conclusionShown) {
+            if (readRegions.isEmpty()) {
+                Text(
+                    text = "至少完成一个分区触读后可生成报告",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        } else {
+            val pass = lastRecord.verdict == Verdict.PASS
+            val titleColor = if (pass) Color(0xFFEAF7F0) else verdictColor(lastRecord.verdict)
+            val bodyColor = if (pass) Color(0xFFD7EBE0) else Color.White
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF111E2D), RoundedCornerShape(12.dp))
+                    .background(if (pass) Pass else Color(0xFF111E2D), RoundedCornerShape(12.dp))
                     .border(
                         1.dp,
-                        if (flaggedRegions.isEmpty()) Accent.copy(alpha = 0.35f) else Warn.copy(alpha = 0.45f),
+                        if (pass) Color(0xFF4FA57C) else verdictColor(lastRecord.verdict).copy(alpha = 0.45f),
                         RoundedCornerShape(12.dp),
                     )
                     .padding(14.dp),
             ) {
                 Column {
-                    Text(text = "验收结论", color = Color.White, fontSize = 14.sp)
-                    Text(
-                        text = if (flaggedRegions.isEmpty()) "初检通过" else "建议复查 ${flaggedRegions.size} 处",
-                        color = if (flaggedRegions.isEmpty()) Accent else Warn,
-                        fontSize = 18.sp,
-                        modifier = Modifier.padding(top = 5.dp),
-                    )
-                    Text(
-                        text = "未检分区不计入通过结论",
-                        color = TextDim,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
-                    )
-                    flaggedRegions.forEach { region ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "· ${region.id.displayName}：${region.note}",
-                            color = Warn,
+                            text = lastRecord.verdict.label,
+                            color = titleColor,
+                            fontSize = 20.sp,
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = "已检 ${lastRecord.readCount}/${lastRecord.totalRegions}",
+                            color = if (pass) Color(0xFFB9D9C8) else TextDim,
                             fontSize = 11.sp,
                         )
                     }
+                    Text(
+                        text = lastRecord.conclusionText,
+                        color = bodyColor,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 5.dp),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    lastRecord.regions.forEach { finding ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = finding.summaryLine,
+                                color = if (finding.flagged) Warn else bodyColor,
+                                fontSize = 11.sp,
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            Text(
+                                text = when {
+                                    finding.flagged -> "复查"
+                                    finding.read -> "已检"
+                                    else -> "未检"
+                                },
+                                color = when {
+                                    finding.flagged -> Warn
+                                    finding.read -> if (pass) Color(0xFFB9D9C8) else Accent
+                                    else -> TextDim
+                                },
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+
+                    lastRecord.wearDeltaFromPrevious?.let { delta ->
+                        val sign = if (delta >= 0) "+" else ""
+                        val previousWear = previousRecord?.maxReadWear
+                        val compare = if (previousWear != null) {
+                            "上次 ${recordTime(previousRecord)} · 最高磨损 $previousWear% → ${lastRecord.maxReadWear}%（$sign$delta）"
+                        } else {
+                            "较上次 $sign$delta% 磨损"
+                        }
+                        Text(
+                            text = compare,
+                            color = if (pass) Color(0xFFB9D9C8) else TextDim,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val current = lastRecord.maxReadWear
+                    val projected = listOf(
+                        "当前" to current,
+                        "再 5k" to projectWear(current, 5_000),
+                        "再 20k" to projectWear(current, 20_000),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        projected.forEach { (label, value) ->
+                            Column(modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .background(Color(0x33FFFFFF), RoundedCornerShape(2.dp)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth((value / 100f).coerceIn(0.04f, 1f))
+                                            .fillMaxHeight()
+                                            .background(
+                                                Brush.horizontalGradient(listOf(Accent, Warn)),
+                                                RoundedCornerShape(2.dp),
+                                            ),
+                                    )
+                                }
+                                Text(
+                                    text = "$label $value%",
+                                    color = if (pass) Color(0xFFB9D9C8) else TextDim,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.padding(top = 3.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        } else {
-            Text(
-                text = if (readRegions.isEmpty()) "至少完成一个分区触读后可生成报告" else "可基于当前 ${readRegions.size} 个已读分区生成报告",
-                color = TextDim,
-                fontSize = 12.sp,
-            )
         }
 
-        Spacer(modifier = Modifier.weight(1f))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    if (readRegions.isEmpty()) Color(0xFF182230) else Accent.copy(alpha = 0.20f),
-                    RoundedCornerShape(12.dp),
-                )
-                .border(
-                    1.dp,
-                    if (readRegions.isEmpty()) Color.Transparent else Accent.copy(alpha = 0.55f),
-                    RoundedCornerShape(12.dp),
-                )
-                .clickable(enabled = readRegions.isNotEmpty(), onClick = onGenerateReport)
-                .padding(vertical = 15.dp),
-            contentAlignment = Alignment.Center,
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = if (conclusionShown) "更新验收报告" else "生成验收报告",
-                color = if (readRegions.isEmpty()) TextDim else Accent,
-                fontSize = 15.sp,
-            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(
+                        if (lastRecord == null) Color(0xFF182230) else Color(0xFF16232F),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .border(
+                        1.dp,
+                        if (lastRecord == null) Color.Transparent else Accent.copy(alpha = 0.35f),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .clickable(enabled = lastRecord != null) { lastRecord?.let(onExport) }
+                    .padding(vertical = 15.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "导出报告",
+                    color = if (lastRecord == null) TextDim else Accent,
+                    fontSize = 14.sp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(
+                        if (readRegions.isEmpty()) Color(0xFF182230) else Accent.copy(alpha = 0.20f),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .border(
+                        1.dp,
+                        if (readRegions.isEmpty()) Color.Transparent else Accent.copy(alpha = 0.55f),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .clickable(enabled = readRegions.isNotEmpty(), onClick = onGenerateReport)
+                    .padding(vertical = 15.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (lastRecord != null) "更新报告" else "生成报告",
+                    color = if (readRegions.isEmpty()) TextDim else Accent,
+                    fontSize = 14.sp,
+                )
+            }
         }
     }
+}
 }
 
 private fun DrawScope.drawScene(
