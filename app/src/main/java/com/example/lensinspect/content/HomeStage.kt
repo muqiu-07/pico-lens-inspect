@@ -1,0 +1,1544 @@
+package com.example.lensinspect.content
+
+import android.util.Log
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pico.spatial.core.container.SpatialViewContent
+import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.ObjectAudioComponent
+import com.pico.spatial.core.ecs.TransformComponent
+import com.pico.spatial.core.ecs.audio.AmbisonicsType
+import com.pico.spatial.core.ecs.audio.AudioChannelLayout
+import com.pico.spatial.core.ecs.audio.AudioChannelLayoutType
+import com.pico.spatial.core.ecs.audio.AudioFormat
+import com.pico.spatial.core.ecs.audio.AudioStreamBufferData
+import com.pico.spatial.core.ecs.audio.AudioStreamConfig
+import com.pico.spatial.core.ecs.audio.AudioStreamDataCallback
+import com.pico.spatial.core.ecs.audio.AudioStreamPlayerController
+import com.pico.spatial.core.ecs.audio.DistanceAttenuationMode
+import com.pico.spatial.core.math.EulerAngles
+import com.pico.spatial.core.math.Vector3
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.foundation.content.SpatialView
+import com.pico.spatial.ui.platform.HandController
+import com.pico.spatial.ui.platform.HandControllerHapticType
+import com.pico.spatial.ui.platform.LocalHandControllerHaptic
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.random.Random
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val Accent = Color(0xFF56D6FF)
+private val Warn = Color(0xFFFF9A5C)
+private val TextDim = Color(0xFF93A6BE)
+private const val READ_THRESHOLD = 0.22f
+
+private data class InspectionRecord(
+    val modelKey: String,
+    val modelName: String,
+    val readCount: Int,
+    val flaggedCount: Int,
+)
+
+@Composable
+fun HomeStage() {
+    var modelKey by remember { mutableStateOf(LensSpec.models[1].key) }
+    val model = LensSpec.byKey(modelKey)
+    val coverage = remember { mutableStateMapOf<RegionId, Float>() }
+    var conclusionShown by remember { mutableStateOf(false) }
+    val history = remember { mutableStateListOf<InspectionRecord>() }
+    val scrapeAudio = remember { SpatialScrapeAudio() }
+    DisposableEffect(scrapeAudio) {
+        onDispose(scrapeAudio::close)
+    }
+
+    fun selectModel(key: String) {
+        if (key == modelKey) return
+        modelKey = key
+        coverage.clear()
+        conclusionShown = false
+    }
+
+    fun generateReport() {
+        val readRegions = model.regions.filter { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
+        if (readRegions.isEmpty()) return
+        conclusionShown = true
+        history.removeAll { it.modelKey == model.key }
+        history.add(
+            0,
+            InspectionRecord(
+                modelKey = model.key,
+                modelName = model.name,
+                readCount = readRegions.size,
+                flaggedCount = readRegions.count { it.flagged },
+            ),
+        )
+    }
+
+    SpatialView(
+        modifier = Modifier.fillMaxSize(),
+        initial = { content, attachments ->
+            fun placePanel(id: String, x: Float, z: Float, yaw: Float) {
+                attachments.entity(id)?.apply {
+                    components[TransformComponent::class.java]?.apply {
+                        setPosition(Vector3(x, 1.35f, z))
+                        setEulerAngles(EulerAngles(0f, yaw, 0f))
+                    }
+                    content.addEntity(this)
+                }
+            }
+            placePanel("model_library", -0.64f, -1.30f, 22f)
+            placePanel("inspection_bench", 0f, -1.25f, 0f)
+            placePanel("inspection_report", 0.64f, -1.30f, -22f)
+            scrapeAudio.attach(content)
+        },
+        update = { _, attachments ->
+            fun updatePanelPose(id: String, x: Float, z: Float, yaw: Float) {
+                attachments.entity(id)?.components?.get(TransformComponent::class.java)?.apply {
+                    setPosition(Vector3(x, 1.35f, z))
+                    setEulerAngles(EulerAngles(0f, yaw, 0f))
+                }
+            }
+            updatePanelPose("model_library", -0.64f, -1.30f, 22f)
+            updatePanelPose("inspection_bench", 0f, -1.25f, 0f)
+            updatePanelPose("inspection_report", 0.64f, -1.30f, -22f)
+        },
+        attachments = {
+            AttachmentPanel(id = "model_library", size = IntSize(680, 1650)) {
+                ModelLibraryPanel(
+                    selectedKey = modelKey,
+                    history = history,
+                    onSelect = ::selectModel,
+                )
+            }
+            AttachmentPanel(id = "inspection_bench", size = IntSize(1650, 1210)) {
+                InspectionBench(model = model, coverage = coverage, audio = scrapeAudio)
+            }
+            AttachmentPanel(id = "inspection_report", size = IntSize(680, 1650)) {
+                InspectionReportPanel(
+                    model = model,
+                    coverage = coverage,
+                    conclusionShown = conclusionShown,
+                    onGenerateReport = ::generateReport,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun InspectionBench(
+    model: LensModel,
+    coverage: MutableMap<RegionId, Float>,
+    audio: SpatialScrapeAudio,
+) {
+    val haptic = LocalHandControllerHaptic.current
+    val scope = rememberCoroutineScope()
+
+    var yaw by remember { mutableStateOf(0f) }
+    var pitch by remember { mutableStateOf(0f) }
+    var scraping by remember { mutableStateOf(false) }
+    var lastScrape by remember { mutableStateOf<Offset?>(null) }
+    var activeRegion by remember { mutableStateOf<RegionId?>(null) }
+    var lastRead by remember { mutableStateOf<RegionId?>(null) }
+    var locked by remember { mutableStateOf<RegionId?>(null) }
+    var hint by remember { mutableStateOf("推荐：先刮三个参考区，建立触觉锚点") }
+
+    val strokes = remember { mutableStateListOf<Offset>() }
+    val traces = remember { mutableStateListOf<Offset>() }
+    val cells = remember { mutableStateMapOf<RegionId, MutableSet<Int>>() }
+
+    val heal = remember { Animatable(1f) }
+    val pulse = remember { Animatable(0f) }
+    val zoom by animateFloatAsState(if (locked != null) 1.35f else 1f, tween(320))
+
+    // 切换机型时清空该机的检查状态，避免上一支镜头的标记串台
+    LaunchedEffect(model.key) {
+        strokes.clear()
+        traces.clear()
+        cells.clear()
+        coverage.clear()
+        lastRead = null
+        locked = null
+        yaw = 0f
+        pitch = 0f
+        lastScrape = null
+        hint = "${model.name} · ${model.spec}"
+        heal.snapTo(1f)
+    }
+
+    fun mark(region: LensRegion, point: Offset) {
+        val set = cells.getOrPut(region.id) { mutableSetOf() }
+        val cx = ((point.x - region.xStart) / 14f).toInt()
+        val cy = ((point.y - model.skinTop) / 14f).toInt()
+        if (!set.add(cy * 200 + cx)) return
+        val area = (region.xEnd - region.xStart) * (model.skinBottom - model.skinTop)
+        val value = (set.size * 14f * 14f / area).coerceIn(0f, 1f)
+        coverage[region.id] = value
+        if (value >= READ_THRESHOLD) lastRead = region.id
+    }
+
+    fun markAt(p: Offset) {
+        if (p.x !in model.skinLeft..model.skinRight) return
+        if (p.y !in model.skinTop..model.skinBottom) return
+        val region = model.regionAt(p.x) ?: return
+        activeRegion = region.id
+        if (strokes.none { (it - p).getDistance() < 4f }) strokes.add(p)
+        mark(region, p)
+    }
+
+    fun addScrape(point: Offset) {
+        // 垂直方向吸附进可刮擦带，避免鼠标略微偏移就滑出框外
+        val clamped = Offset(point.x, point.y.coerceIn(model.skinTop, model.skinBottom))
+        val prev = lastScrape
+        if (prev == null || (clamped - prev).getDistance() < 0.5f) {
+            markAt(clamped)
+        } else {
+            // 在上一采样点与当前点之间插值补点，快速拖动也不会跳格漏读
+            val steps = ((clamped - prev).getDistance() / 5f).toInt().coerceAtLeast(1)
+            for (i in 1..steps) {
+                val t = i / steps.toFloat()
+                markAt(Offset(prev.x + (clamped.x - prev.x) * t, prev.y + (clamped.y - prev.y) * t))
+            }
+        }
+        lastScrape = clamped
+    }
+
+    fun finishScrape() {
+        if (!scraping) return
+        scraping = false
+        activeRegion = null
+        scope.launch {
+            heal.animateTo(0f, tween(420))
+            strokes.forEachIndexed { index, point -> if (index % 4 == 0) traces.add(point) }
+            strokes.clear()
+            heal.snapTo(1f)
+        }
+    }
+
+    fun runDemo() {
+        scope.launch {
+            if (scraping) return@launch
+            heal.snapTo(1f)
+            strokes.clear()
+            val center = (model.skinTop + model.skinBottom) / 2f + 14f
+            for (rid in listOf(RegionId.MOUNT, RegionId.GLASS, RegionId.APERTURE, RegionId.AF_MOTOR, RegionId.OIS)) {
+                val region = model.byId(rid)
+                activeRegion = region.id
+                scraping = true
+                for (row in listOf(-32f, 0f, 32f)) {
+                    var x = region.xStart + 6f
+                    while (x < region.xEnd - 6f) {
+                        val point = Offset(x, center + row)
+                        strokes.add(point)
+                        mark(region, point)
+                        x += 9f
+                        delay(14)
+                    }
+                }
+            }
+            delay(10000)
+            finishScrape()
+        }
+    }
+
+    LaunchedEffect(model.key) {
+        delay(9000)
+        if (traces.isEmpty() && !scraping) runDemo()
+    }
+
+    LaunchedEffect(scraping, activeRegion) {
+        if (!scraping) return@LaunchedEffect
+        val region = activeRegion?.let { model.byId(it) } ?: return@LaunchedEffect
+        val pattern = region.hapticPattern()
+        var index = 0
+        while (scraping) {
+            val skip = pattern.skipEvery > 0 && index % pattern.skipEvery == pattern.skipEvery - 1
+            if (!skip) {
+                runCatching {
+                    haptic.feedback(
+                        HandControllerHapticType.custom(
+                            pattern.level,
+                            pattern.freqHz,
+                            pattern.durationMs,
+                        ),
+                        HandController.Right,
+                    )
+                }
+            }
+            index++
+            delay(if (skip) pattern.intervalMs * 2 else pattern.intervalMs)
+        }
+    }
+
+    // 音源实体随分区横向移动；PCM 合成复用分区的频率、磨损和拆修参数
+    LaunchedEffect(scraping, activeRegion, model.key) {
+        val region = activeRegion?.let { model.byId(it) }
+        if (scraping && region != null) {
+            val center = (region.xStart + region.xEnd) * 0.5f
+            val progress = (center - model.skinLeft) / (model.skinRight - model.skinLeft)
+            audio.start(region, (progress - 0.5f) * 0.64f)
+        } else {
+            audio.stop()
+        }
+    }
+
+    // 环境背景以 4.4 秒一轮缓慢呼吸；与触觉频率解耦，避免高对比局部闪烁
+    LaunchedEffect(scraping) {
+        if (!scraping) {
+            pulse.animateTo(0f, tween(900, easing = FastOutSlowInEasing))
+            return@LaunchedEffect
+        }
+        while (scraping) {
+            pulse.animateTo(1f, tween(2200, easing = FastOutSlowInEasing))
+            pulse.animateTo(0f, tween(2200, easing = FastOutSlowInEasing))
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val w = maxWidth.value
+        val h = maxHeight.value
+        val scale = min(w / LensSpec.DESIGN_W, h / LensSpec.DESIGN_H)
+        val originX = (w - LensSpec.DESIGN_W * scale) / 2f
+        val originY = (h - LensSpec.DESIGN_H * scale) / 2f
+
+        val readRegions = model.regions.filter { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
+
+        Box(
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(scale, originX, originY, model.key) {
+                        val pxScale = scale * density.density
+                        val oxPx = originX * density.density
+                        val oyPx = originY * density.density
+                        val pivotPx = Offset(
+                            oxPx + (model.left + model.right) / 2f * pxScale,
+                            oyPx + (model.top + model.bottom) / 2f * pxScale,
+                        )
+                        // 逆向还原 3D 变换（俯仰 + 水平压缩），旋转后刮擦仍能对准镜筒
+                        fun toDesign(value: Offset): Offset {
+                            val rad = Math.toRadians(-pitch.toDouble())
+                            val c = cos(rad).toFloat()
+                            val sn = sin(rad).toFloat()
+                            val dx = value.x - pivotPx.x
+                            val dy = value.y - pivotPx.y
+                            val rx = dx * c - dy * sn
+                            val ry = dx * sn + dy * c
+                            val sx = max(0.10f, abs(cos(Math.toRadians(yaw.toDouble())).toFloat()))
+                            return Offset(
+                                (pivotPx.x + rx / sx - oxPx) / pxScale,
+                                (pivotPx.y + ry - oyPx) / pxScale,
+                            )
+                        }
+                        detectDragGestures(
+                            onDragStart = { position ->
+                                val point = toDesign(position)
+                                // 带容差的命中判定：轻微越过边界也按刮擦处理，减少误触发旋转
+                                val hit = point.x in (model.skinLeft - 8f)..(model.skinRight + 8f) &&
+                                    point.y in (model.skinTop - 18f)..(model.skinBottom + 18f)
+                                scraping = hit
+                                if (scraping) {
+                                    lastScrape = null
+                                    addScrape(point)
+                                } else {
+                                    locked = null
+                                }
+                            },
+                            onDrag = { change, amount ->
+                                if (scraping) {
+                                    addScrape(toDesign(change.position))
+                                } else {
+                                    yaw = ((yaw + amount.x * 0.30f + 180f) % 360f + 360f) % 360f - 180f
+                                    pitch = (pitch + amount.y * 0.10f).coerceIn(-22f, 22f)
+                                }
+                            },
+                            onDragEnd = { finishScrape(); lastScrape = null },
+                            onDragCancel = { finishScrape(); lastScrape = null },
+                        )
+                    },
+            ) {
+                drawScene(
+                    model = model,
+                    yaw = yaw,
+                    pitch = pitch,
+                    strokes = strokes,
+                    traces = traces,
+                    coverage = coverage,
+                    lockedId = locked,
+                    zoom = zoom,
+                    heal = heal.value,
+                    pulseLevel = pulse.value,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(28.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(text = "剖面触读 · 精密商品验货台", color = Color.White, fontSize = 28.sp)
+                    Text(
+                        text = "刮擦镜筒 → 透视剖面 + 触觉编码 → 松手愈合",
+                        color = TextDim,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(text = "02 / 验货台", color = Accent, fontSize = 14.sp)
+                    Text(
+                        text = if (readRegions.isEmpty()) "等待触读" else "已读 ${readRegions.size}/5",
+                        color = if (readRegions.any { it.flagged }) Warn else Color.White,
+                        fontSize = 18.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+
+            // 极简 3D 标注：紧凑横条，避免压住镜身
+            val detailId = locked ?: lastRead
+            detailId?.let { id ->
+                val region = model.byId(id)
+                val tint = if (region.flagged) Warn else Accent
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 104.dp)
+                        .background(Color(0xD90F1B29), RoundedCornerShape(12.dp))
+                        .border(1.dp, tint.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
+                        .clickable { locked = if (locked == id) null else id }
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text(
+                                text = "${region.id.displayName}${if (locked == id) " · 已锁定" else ""}",
+                                color = if (region.flagged) Warn else Color.White,
+                                fontSize = 15.sp,
+                            )
+                            Text(
+                                text = "${region.wearText} · ${region.repairText}",
+                                color = TextDim,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(20.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(text = region.toleranceText, color = Accent, fontSize = 13.sp)
+                            Text(
+                                text = "脉冲 ${region.hapticFreqHz}Hz · ${region.pulseRateHz.toInt()}次/秒",
+                                color = TextDim,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val chips = listOf(
+                Triple("原厂", HapticPattern(130, 320, 25, 70L, 0), "原厂：规律 · 中高频 · 轻强度"),
+                Triple("轻磨损", HapticPattern(190, 200, 45, 110L, 0), "轻磨损：规律 · 中频 · 中强度"),
+                Triple("拆修", HapticPattern(220, 110, 60, 140L, 3), "拆修：跳拍 · 低频 · 强脉冲"),
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(28.dp),
+            ) {
+                Text(
+                    text = "框内拖拽刮擦 · 框外拖拽旋转 / 俯仰 · 点击标注锁定放大",
+                    color = TextDim,
+                    fontSize = 14.sp,
+                )
+                Row(
+                    modifier = Modifier.padding(top = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(text = "触觉校准", color = TextDim, fontSize = 14.sp)
+                    chips.forEach { (label, pattern, description) ->
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0xFF16202E), RoundedCornerShape(8.dp))
+                                .border(1.dp, Accent.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    hint = description
+                                    scope.launch {
+                                        repeat(4) {
+                                            runCatching {
+                                                haptic.feedback(
+                                                    HandControllerHapticType.custom(
+                                                        pattern.level,
+                                                        pattern.freqHz,
+                                                        pattern.durationMs,
+                                                    ),
+                                                    HandController.Right,
+                                                )
+                                            }
+                                            delay(pattern.intervalMs)
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(text = label, color = Color.White, fontSize = 14.sp)
+                        }
+                    }
+                }
+                Text(
+                    text = hint,
+                    color = TextDim,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidePanel(
+    eyebrow: String,
+    title: String,
+    subtitle: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xF0182739), Color(0xF00B1421), Color(0xF0050A12)),
+                ),
+                shape,
+            )
+            .border(1.dp, Accent.copy(alpha = 0.26f), shape),
+    ) {
+        // 玻璃高光：上缘泛白 + 下缘暗收
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.32f)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0x1FFFFFFF), Color(0x0AFFFFFF), Color.Transparent),
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(120.dp)
+                .background(
+                    Brush.verticalGradient(listOf(Color.Transparent, Color(0x33000000))),
+                ),
+        )
+        // 顶部强调光条
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp)
+                .width(132.dp)
+                .height(2.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, Accent.copy(alpha = 0.85f), Color.Transparent),
+                    ),
+                ),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(26.dp),
+        ) {
+            Text(text = eyebrow, color = Accent, fontSize = 13.sp)
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 27.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Text(
+                text = subtitle,
+                color = TextDim,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 6.dp, bottom = 24.dp),
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ModelLibraryPanel(
+    selectedKey: String,
+    history: List<InspectionRecord>,
+    onSelect: (String) -> Unit,
+) {
+    SidePanel(
+        eyebrow = "01 / LENS LIBRARY",
+        title = "选择待验镜头",
+        subtitle = "载入独立检测数据，开始触读",
+    ) {
+        LensSpec.models.forEach { item ->
+            val selected = item.key == selectedKey
+            val shape = RoundedCornerShape(14.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (selected) Accent.copy(alpha = 0.15f) else Color(0xFF111D2B),
+                        shape,
+                    )
+                    .border(
+                        1.dp,
+                        if (selected) Accent.copy(alpha = 0.70f) else Color(0xFF263548),
+                        shape,
+                    )
+                    .clickable { onSelect(item.key) }
+                    .padding(16.dp),
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = item.name,
+                            color = if (selected) Accent else Color.White,
+                            fontSize = 19.sp,
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = if (selected) "● 当前" else "○",
+                            color = if (selected) Accent else TextDim,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    Text(
+                        text = item.spec,
+                        color = TextDim,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "验货历史", color = Color.White, fontSize = 20.sp)
+            Spacer(modifier = Modifier.weight(1f))
+            Text(text = "${history.size} 条", color = TextDim, fontSize = 13.sp)
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (history.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E1825), RoundedCornerShape(12.dp))
+                    .padding(16.dp),
+            ) {
+                Column {
+                    Text(text = "暂无验货记录", color = Color.White, fontSize = 15.sp)
+                    Text(
+                        text = "生成验收结论后自动归档",
+                        color = TextDim,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        } else {
+            history.take(3).forEach { record ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .background(Color(0xFF0E1825), RoundedCornerShape(10.dp))
+                        .clickable { onSelect(record.modelKey) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(text = record.modelName, color = Color.White, fontSize = 14.sp)
+                        Text(
+                            text = "已检 ${record.readCount}/5",
+                            color = TextDim,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (record.flaggedCount > 0) "复查 ${record.flaggedCount}" else "初检通过",
+                        color = if (record.flaggedCount > 0) Warn else Accent,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun InspectionReportPanel(
+    model: LensModel,
+    coverage: Map<RegionId, Float>,
+    conclusionShown: Boolean,
+    onGenerateReport: () -> Unit,
+) {
+    val readRegions = model.regions.filter { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
+    val flaggedRegions = readRegions.filter { it.flagged }
+
+    SidePanel(
+        eyebrow = "03 / INSPECTION REPORT",
+        title = model.name,
+        subtitle = model.spec,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0E1A28), RoundedCornerShape(14.dp))
+                .padding(16.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    Text(text = "已读分区", color = TextDim, fontSize = 13.sp)
+                    Text(
+                        text = "${readRegions.size}/5",
+                        color = Accent,
+                        fontSize = 30.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(text = "重点复查", color = TextDim, fontSize = 13.sp)
+                    Text(
+                        text = "${flaggedRegions.size} 处",
+                        color = if (flaggedRegions.isEmpty()) Color.White else Warn,
+                        fontSize = 24.sp,
+                        modifier = Modifier.padding(top = 7.dp),
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(18.dp))
+
+        RegionCategory.entries.forEach { category ->
+            val regions = model.regions.filter { it.id.category == category }
+            val readCount = regions.count { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
+            val flaggedCount = regions.count {
+                (coverage[it.id] ?: 0f) >= READ_THRESHOLD && it.flagged
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "${category.displayName}  $readCount/${regions.size}",
+                    color = if (flaggedCount > 0) Warn else Accent,
+                    fontSize = 15.sp,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                if (flaggedCount > 0) {
+                    Text(text = "◉ $flaggedCount", color = Warn, fontSize = 13.sp)
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            regions.forEach { region ->
+                val read = (coverage[region.id] ?: 0f) >= READ_THRESHOLD
+                val marker = when {
+                    read && region.flagged -> "◉ 复查"
+                    read -> "● 已检"
+                    else -> "○ 待检"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(text = region.id.displayName, color = Color.White, fontSize = 14.sp)
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = marker,
+                        color = when {
+                            read && region.flagged -> Warn
+                            read -> Accent
+                            else -> TextDim
+                        },
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (conclusionShown) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF111E2D), RoundedCornerShape(12.dp))
+                    .border(
+                        1.dp,
+                        if (flaggedRegions.isEmpty()) Accent.copy(alpha = 0.35f) else Warn.copy(alpha = 0.45f),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .padding(14.dp),
+            ) {
+                Column {
+                    Text(text = "验收结论", color = Color.White, fontSize = 14.sp)
+                    Text(
+                        text = if (flaggedRegions.isEmpty()) "初检通过" else "建议复查 ${flaggedRegions.size} 处",
+                        color = if (flaggedRegions.isEmpty()) Accent else Warn,
+                        fontSize = 18.sp,
+                        modifier = Modifier.padding(top = 5.dp),
+                    )
+                    Text(
+                        text = "未检分区不计入通过结论",
+                        color = TextDim,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                    )
+                    flaggedRegions.forEach { region ->
+                        Text(
+                            text = "· ${region.id.displayName}：${region.note}",
+                            color = Warn,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = if (readRegions.isEmpty()) "至少完成一个分区触读后可生成报告" else "可基于当前 ${readRegions.size} 个已读分区生成报告",
+                color = TextDim,
+                fontSize = 12.sp,
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (readRegions.isEmpty()) Color(0xFF182230) else Accent.copy(alpha = 0.20f),
+                    RoundedCornerShape(12.dp),
+                )
+                .border(
+                    1.dp,
+                    if (readRegions.isEmpty()) Color.Transparent else Accent.copy(alpha = 0.55f),
+                    RoundedCornerShape(12.dp),
+                )
+                .clickable(enabled = readRegions.isNotEmpty(), onClick = onGenerateReport)
+                .padding(vertical = 15.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (conclusionShown) "更新验收报告" else "生成验收报告",
+                color = if (readRegions.isEmpty()) TextDim else Accent,
+                fontSize = 15.sp,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawScene(
+    model: LensModel,
+    yaw: Float,
+    pitch: Float,
+    strokes: List<Offset>,
+    traces: List<Offset>,
+    coverage: Map<RegionId, Float>,
+    lockedId: RegionId?,
+    zoom: Float,
+    heal: Float,
+    pulseLevel: Float,
+) {
+    val s = min(size.width / LensSpec.DESIGN_W, size.height / LensSpec.DESIGN_H)
+    val ox = (size.width - LensSpec.DESIGN_W * s) / 2f
+    val oy = (size.height - LensSpec.DESIGN_H * s) / 2f
+    fun X(value: Float) = ox + value * s
+    fun Y(value: Float) = oy + value * s
+    fun L(value: Float) = value * s
+
+    drawHoloWorkshop(pulseLevel)
+
+    // 多层投影：宽柔光 + 中景 + 贴地暗核，制造悬浮体积
+    drawOval(
+        brush = Brush.radialGradient(
+            colors = listOf(Color(0x59000000), Color(0x22000000), Color.Transparent),
+            center = Offset(X((model.left + model.right) / 2f), Y(model.bottom + 26f)),
+            radius = L(model.right - model.left) * 0.60f,
+        ),
+        topLeft = Offset(X(model.left - 130f), Y(model.bottom - 6f)),
+        size = Size(L(model.right - model.left + 260f), L(104f)),
+    )
+    drawOval(
+        color = Color(0x44000000),
+        topLeft = Offset(X(model.left - 60f), Y(model.bottom - 8f)),
+        size = Size(L(model.right - model.left + 120f), L(52f)),
+    )
+    drawOval(
+        color = Color(0x66000000),
+        topLeft = Offset(X(model.left - 10f), Y(model.bottom - 4f)),
+        size = Size(L(model.right - model.left + 20f), L(26f)),
+    )
+    // 环境光晕：让镜身浮在工坊光场里
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            listOf(Accent.copy(alpha = 0.11f), Color.Transparent, Accent.copy(alpha = 0.07f)),
+        ),
+        topLeft = Offset(X(model.left - 30f), Y(model.top - 24f)),
+        size = Size(L(model.right - model.left + 60f), L(model.bottom - model.top + 48f)),
+        cornerRadius = CornerRadius(L(36f)),
+    )
+
+    val bodyRect = Rect(X(model.left), Y(model.top), X(model.right), Y(model.bottom))
+    val bodyPath = Path().apply { addRoundRect(RoundRect(bodyRect, CornerRadius(L(26f)))) }
+    val skinRect = Rect(X(model.skinLeft), Y(model.top), X(model.skinRight), Y(model.bottom))
+    val skinPath = Path().apply { addRoundRect(RoundRect(skinRect, CornerRadius(L(24f)))) }
+    val midY = (model.top + model.bottom) / 2f
+
+    val pivot = lockedId?.let {
+        val region = model.byId(it)
+        Offset(X((region.xStart + region.xEnd) / 2f), Y(midY))
+    } ?: Offset(X((model.left + model.right) / 2f), Y(midY))
+
+    // 3D 参数：水平自转 -> 横向压缩；朝向观察者的一端投出圆形截面
+    val yawRad = Math.toRadians(yaw.toDouble())
+    val sxBody = max(0.10f, abs(cos(yawRad)).toFloat())
+    val facingFront = cos(yawRad) >= 0.0
+    val bodyCenterPx = Offset(X((model.left + model.right) / 2f), Y(midY))
+
+    withTransform({ scale(zoom, zoom, pivot = pivot) }) {
+        withTransform({ rotate(pitch, pivot = bodyCenterPx) }) {
+            withTransform({ scale(sxBody, 1f, pivot = bodyCenterPx) }) {
+        // 卡口端盖
+        drawRoundRect(
+            brush = Brush.horizontalGradient(listOf(Color(0xFF20262E), Color(0xFF717B87), Color(0xFF2C333C))),
+            topLeft = Offset(X(model.left - 44f), Y(model.top + 18f)),
+            size = Size(L(84f), L(model.bottom - model.top - 32f)),
+            cornerRadius = CornerRadius(L(14f)),
+        )
+        clipPath(
+            Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        Rect(X(model.left - 40f), Y(model.top + 22f), X(model.left + 34f), Y(model.bottom - 18f)),
+                        CornerRadius(L(12f)),
+                    )
+                )
+            }
+        ) {
+            for (k in 0..9) {
+                drawLine(
+                    Color(0x99000000),
+                    Offset(X(model.left - 40f), Y(model.top + 28f + k * 14f)),
+                    Offset(X(model.left + 30f), Y(model.top + 28f + k * 14f)),
+                    L(2f),
+                )
+            }
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0x80000000), Color.Transparent, Color(0x66000000))
+                ),
+                topLeft = Offset(X(model.left - 40f), Y(model.top + 22f)),
+                size = Size(L(74f), L(model.bottom - model.top - 40f)),
+            )
+        }
+
+        // 前端镜片
+        drawOval(
+            brush = Brush.horizontalGradient(
+                listOf(Color(0xFF0E2231), Color(0xFF2C6E8C), Color(0xFF9BE6FF), Color(0xFF103040))
+            ),
+            topLeft = Offset(X(model.right - 14f), Y(model.top + 6f)),
+            size = Size(L(38f), L(model.bottom - model.top - 12f)),
+        )
+        drawOval(
+            color = Color(0xAAE6FBFF),
+            topLeft = Offset(X(model.right - 14f), Y(model.top + 6f)),
+            size = Size(L(38f), L(model.bottom - model.top - 12f)),
+            style = Stroke(width = L(1.4f)),
+        )
+
+        // 镜筒本体
+        drawPath(
+            bodyPath,
+            Brush.verticalGradient(
+                listOf(Color(0xFF242B34), Color(0xFF626D7A), Color(0xFF3B4551), Color(0xFF181E26)),
+            ),
+        )
+        clipPath(bodyPath) {
+            // 顶部高光带：随 yaw 轻微视差
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0x24E8F6FF), Color(0x08FFFFFF), Color.Transparent),
+                    startY = Y(model.top + 4f),
+                    endY = Y(model.top + 40f),
+                ),
+                topLeft = Offset(X(model.left + 4f) + yaw * 2.4f, Y(model.top + 4f)),
+                size = Size(L(model.right - model.left - 8f), L(36f)),
+            )
+            // 底部冷色反射边光
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color(0x33CBEFFF)),
+                    startY = Y(model.bottom - 30f),
+                    endY = Y(model.bottom),
+                ),
+                topLeft = Offset(X(model.left + 4f), Y(model.bottom - 30f)),
+                size = Size(L(model.right - model.left - 8f), L(30f)),
+            )
+        }
+
+        // 信息皮肤
+        drawPath(
+            skinPath,
+            Brush.verticalGradient(
+                listOf(Color(0xFF37414D), Color(0xFF76828F), Color(0xFF4C5865), Color(0xFF252D37)),
+            ),
+        )
+        clipPath(skinPath) {
+            // 两端压暗、中部留光，形成圆柱面的横向明暗分区
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0x66000000), Color.Transparent, Color(0x59000000))
+                ),
+                topLeft = Offset(X(model.skinLeft), Y(model.top)),
+                size = Size(L(model.skinRight - model.skinLeft), L(model.bottom - model.top)),
+            )
+            for (gx in model.skinLeft.toInt()..model.skinRight.toInt() step 8) {
+                drawLine(
+                    Color(0x1AFFFFFF),
+                    Offset(X(gx.toFloat()) + yaw * 1.5f, Y(model.top + 2f)),
+                    Offset(X(gx.toFloat()) + yaw * 1.5f, Y(model.bottom - 2f)),
+                    L(1f),
+                )
+            }
+            for (gx in 612..700 step 6) {
+                drawLine(
+                    Color(0x44000000),
+                    Offset(X(gx.toFloat()), Y(model.top + 6f)),
+                    Offset(X(gx.toFloat()), Y(model.bottom - 6f)),
+                    L(1f),
+                )
+            }
+            drawRect(
+                brush = Brush.verticalGradient(listOf(Color(0x38D4EEFF), Color.Transparent)),
+                topLeft = Offset(X(model.skinLeft) + yaw * 4f, Y(model.top + 4f)),
+                size = Size(L(model.skinRight - model.skinLeft - 40f), L(34f)),
+            )
+        }
+        drawPath(skinPath, Color(0x42C8E4F5), style = Stroke(width = L(1.2f)))
+
+        // 轮廓边光 + 台面反射，强化金属体积
+        drawPath(bodyPath, Color(0x33E8F6FF), style = Stroke(width = L(1.6f)))
+        drawRoundRect(
+            brush = Brush.verticalGradient(listOf(Color(0x1F56D6FF), Color.Transparent)),
+            topLeft = Offset(X(model.left + 30f), Y(model.bottom + 2f)),
+            size = Size(L(model.right - model.left - 60f), L(40f)),
+            cornerRadius = CornerRadius(L(20f)),
+        )
+
+        // 刮开的孔洞内渲染剖面
+        if (strokes.isNotEmpty() && heal > 0.001f) {
+            val holes = Path()
+            strokes.forEach { point ->
+                holes.addOval(Rect(center = Offset(X(point.x), Y(point.y)), radius = L(30f) * heal))
+            }
+            clipPath(holes) {
+                drawRect(Color(0xFF08131F))
+                for (gx in 380..920 step 22) {
+                    drawLine(
+                        Color(0x1A4FD1FF),
+                        Offset(X(gx.toFloat()), Y(model.top)),
+                        Offset(X(gx.toFloat()), Y(model.bottom)),
+                        L(1f),
+                    )
+                }
+
+                // 卡口螺纹剖面
+                val mount = model.byId(RegionId.MOUNT)
+                for (k in 0..7) {
+                    drawLine(
+                        Color(0xCCA9B7C6),
+                        Offset(X(mount.xStart + 2f), Y(model.top + 42f + k * 18f)),
+                        Offset(X(mount.xEnd - 4f), Y(model.top + 42f + k * 18f)),
+                        L(2.4f),
+                    )
+                }
+
+                // 镜片组
+                val glass = model.byId(RegionId.GLASS)
+                val halfBase = (model.bottom - model.top) / 2f - 10f
+                model.elementXs.forEachIndexed { index, cx ->
+                    val half = halfBase - index * 4f
+                    drawOval(
+                        brush = Brush.horizontalGradient(
+                            listOf(Color(0x332FD6FF), Color(0xCC7FE9FF), Color(0x5528A9D4))
+                        ),
+                        topLeft = Offset(X(cx - 12f), Y(midY - half)),
+                        size = Size(L(24f), L(half * 2f)),
+                    )
+                    drawOval(
+                        color = Color(0xCCE2FAFF),
+                        topLeft = Offset(X(cx - 12f), Y(midY - half)),
+                        size = Size(L(24f), L(half * 2f)),
+                        style = Stroke(width = L(1.4f)),
+                    )
+                }
+
+                // 光圈叶片
+                for (k in 0..9) {
+                    val rad = Math.toRadians((k * 36f).toDouble())
+                    drawLine(
+                        Color(0xDDC3CFDD),
+                        Offset(X(model.apertureX) + L(7f) * cos(rad).toFloat(), Y(midY) + L(7f) * sin(rad).toFloat()),
+                        Offset(X(model.apertureX) + L(40f) * cos(rad).toFloat(), Y(midY) + L(40f) * sin(rad).toFloat()),
+                        L(2.2f),
+                    )
+                }
+
+                // 对焦马达线圈
+                for (k in 0..6) {
+                    drawLine(
+                        Color(0xDDC58A4E),
+                        Offset(X(model.motorX - 28f), Y(midY - 38f + k * 13f)),
+                        Offset(X(model.motorX + 28f), Y(midY - 38f + k * 13f)),
+                        L(2.4f),
+                    )
+                }
+
+                // 防抖组件
+                drawRoundRect(
+                    color = Color(0x332FD6FF),
+                    topLeft = Offset(X(model.oisX - 32f), Y(midY - 54f)),
+                    size = Size(L(64f), L(108f)),
+                    cornerRadius = CornerRadius(L(10f)),
+                )
+                drawRoundRect(
+                    color = Color(0xCC7FE9FF),
+                    topLeft = Offset(X(model.oisX - 32f), Y(midY - 54f)),
+                    size = Size(L(64f), L(108f)),
+                    cornerRadius = CornerRadius(L(10f)),
+                    style = Stroke(width = L(1.6f)),
+                )
+                drawCircle(Color(0xFFD6F8FF), radius = L(8f), center = Offset(X(model.oisX), Y(midY)))
+
+                for (gx in 380..900 step 40) {
+                    drawLine(
+                        Color(0x44FFFFFF),
+                        Offset(X(gx.toFloat()), Y(model.bottom - 18f)),
+                        Offset(X(gx.toFloat()), Y(model.bottom - 6f)),
+                        L(1f),
+                    )
+                }
+            }
+            drawPath(holes, Accent.copy(alpha = 0.55f), style = Stroke(width = L(1.4f)))
+            }
+
+            // 可刮擦带
+            drawRoundRect(
+                color = Accent.copy(alpha = 0.34f),
+                topLeft = Offset(X(model.skinLeft + 6f), Y(model.skinTop)),
+                size = Size(L(model.skinRight - model.skinLeft - 12f), L(model.skinBottom - model.skinTop)),
+                cornerRadius = CornerRadius(L(14f)),
+                style = Stroke(
+                    width = L(1.4f),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(L(10f), L(7f))),
+                ),
+            )
+
+            traces.forEach { point ->
+                drawCircle(
+                    color = Color(0x33FFFFFF),
+                    radius = L(7f),
+                    center = Offset(X(point.x), Y(point.y)),
+                    style = Stroke(width = L(1f)),
+                )
+            }
+
+            model.regions.forEach { region ->
+                val value = coverage[region.id] ?: 0f
+                if (value < READ_THRESHOLD) return@forEach
+                val cx = X((region.xStart + region.xEnd) / 2f)
+                val cy = Y(model.skinTop - 16f)
+                val color = if (region.flagged) Warn else Accent
+                drawCircle(color.copy(alpha = 0.22f), radius = L(9f), center = Offset(cx, cy))
+                drawCircle(color, radius = L(9f), center = Offset(cx, cy), style = Stroke(width = L(1.6f)))
+                drawLine(color, Offset(cx - L(4f), cy), Offset(cx - L(1f), cy + L(3f)), L(1.6f))
+                drawLine(color, Offset(cx - L(1f), cy + L(3f)), Offset(cx + L(4f), cy - L(3f)), L(1.6f))
+            }
+            }
+
+            // 朝向观察者一端的投影截面，体现 3D 旋转
+            val capAlpha = abs(sin(yawRad)).toFloat()
+            if (capAlpha > 0.02f) {
+                val endDesignX = if (facingFront) model.right - 8f else model.left + 8f
+                val cx = bodyCenterPx.x + (X(endDesignX) - bodyCenterPx.x) * sxBody
+                val halfH = L(model.bottom - model.top) / 2f
+                val halfW = halfH * capAlpha
+                drawOval(
+                    brush = Brush.horizontalGradient(
+                        listOf(Color(0xFF0E2231), Color(0xFF2C6E8C), Color(0xFF9BE6FF), Color(0xFF103040))
+                    ),
+                    topLeft = Offset(cx - halfW, Y(model.top)),
+                    size = Size(halfW * 2f, halfH * 2f),
+                )
+                drawOval(
+                    color = Color(0xCCE6FBFF),
+                    topLeft = Offset(cx - halfW, Y(model.top)),
+                    size = Size(halfW * 2f, halfH * 2f),
+                    style = Stroke(width = L(1.4f)),
+                )
+                // 端盖金属环
+                drawOval(
+                    brush = Brush.horizontalGradient(
+                        listOf(Color(0xFF7D8EA3), Color(0xFFEAF7FF), Color(0xFF546274)),
+                    ),
+                    topLeft = Offset(cx - halfW, Y(model.top)),
+                    size = Size(halfW * 2f, halfH * 2f),
+                    style = Stroke(width = L(3f)),
+                )
+                for (k in 1..3) {
+                    val f = 1f - k * 0.22f
+                    drawOval(
+                        color = Color(0x664FD1FF),
+                        topLeft = Offset(cx - halfW * f, Y(midY) - halfH * f),
+                        size = Size(halfW * 2f * f, halfH * 2f * f),
+                        style = Stroke(width = L(1.2f)),
+                    )
+                }
+            }
+        }
+    }
+
+    // 节奏柱保持恒定，仅由全背景呼吸层表达刮擦状态
+    for (k in 0..4) {
+        val barH = L(12f) + L(4f) * k
+        drawRoundRect(
+            color = Accent.copy(alpha = 0.55f),
+            topLeft = Offset(X(1032f + k * 14f), Y(258f - barH)),
+            size = Size(L(7f), barH),
+            cornerRadius = CornerRadius(L(3f)),
+        )
+    }
+}
+
+/** 专业全息拆解工坊背景：全息地面网格 + 投影光环 + HUD 角标 + 扫描光带。 */
+private fun DrawScope.drawHoloWorkshop(pulseLevel: Float) {
+    val w = size.width
+    val h = size.height
+    val accent = Color(0xFF56D6FF)
+
+    drawRect(Brush.verticalGradient(listOf(Color(0xFF0A1420), Color(0xFF050A12), Color(0xFF02040A))))
+
+    // 中心投影辉光
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
+            center = Offset(w * 0.5f, h * 0.46f),
+            radius = size.maxDimension * 0.5f,
+        ),
+        radius = size.maxDimension * 0.5f,
+        center = Offset(w * 0.5f, h * 0.46f),
+    )
+
+    // 全息地面透视网格
+    val horizon = h * 0.64f
+    for (i in 0..24) {
+        val t = i / 24f
+        val y = horizon + (h - horizon) * t * t
+        drawLine(accent.copy(alpha = 0.10f + 0.08f * t), Offset(0f, y), Offset(w, y), 1f)
+    }
+    for (i in -12..12) {
+        val xBottom = w * 0.5f + i * w * 0.09f
+        drawLine(
+            accent.copy(alpha = 0.12f),
+            Offset(xBottom, h),
+            Offset(w * 0.5f + i * w * 0.012f, horizon),
+            1f,
+        )
+    }
+    drawLine(accent.copy(alpha = 0.38f), Offset(w * 0.06f, horizon), Offset(w * 0.94f, horizon), 2f)
+
+    // 展台投影光环
+    val ringCenter = Offset(w * 0.5f, h * 0.5f)
+    for (k in 0..3) {
+        val rw = w * (0.32f + k * 0.075f)
+        val rh = rw * 0.12f
+        drawOval(
+            color = accent.copy(alpha = 0.20f - k * 0.035f),
+            topLeft = Offset(ringCenter.x - rw, ringCenter.y + h * 0.06f - rh),
+            size = Size(rw * 2f, rh * 2f),
+            style = Stroke(width = 1.4f),
+        )
+    }
+
+    // HUD 四角
+    val m = w * 0.02f
+    val len = w * 0.045f
+    listOf(
+        Triple(Offset(m, m), 1f, 1f),
+        Triple(Offset(w - m, m), -1f, 1f),
+        Triple(Offset(m, h - m), 1f, -1f),
+        Triple(Offset(w - m, h - m), -1f, -1f),
+    ).forEach { (p, sx, sy) ->
+        drawLine(accent.copy(alpha = 0.65f), p, Offset(p.x + len * sx, p.y), 2f)
+        drawLine(accent.copy(alpha = 0.65f), p, Offset(p.x, p.y + len * sy), 2f)
+    }
+
+    // 顶部刻度尺
+    for (i in 0..40) {
+        val x = w * 0.08f + i * (w * 0.84f / 40f)
+        val tall = i % 5 == 0
+        drawLine(
+            accent.copy(alpha = if (tall) 0.45f else 0.22f),
+            Offset(x, m),
+            Offset(x, m + if (tall) h * 0.018f else h * 0.010f),
+            1f,
+        )
+    }
+
+    // 扫描光带保持静止，不再产生局部明暗跳变
+    val sweepY = h * 0.50f
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(Color.Transparent, accent.copy(alpha = 0.10f), Color.Transparent),
+            startY = sweepY - h * 0.05f,
+            endY = sweepY + h * 0.05f,
+        ),
+        topLeft = Offset(0f, sweepY - h * 0.05f),
+        size = Size(w, h * 0.10f),
+    )
+
+    // 暗角
+    drawRect(
+        Brush.radialGradient(
+            colors = listOf(Color.Transparent, Color(0xB0000000)),
+            center = Offset(w * 0.5f, h * 0.5f),
+            radius = size.maxDimension * 0.64f,
+        )
+    )
+
+    // 整个背景仅增加 1.5%~4.0% 的冷色提亮，变化幅度 2.5%
+    drawRect(color = accent.copy(alpha = 0.015f + 0.025f * pulseLevel))
+}
+
+/** 单个对象音源 + 实时 PCM 合成，避免为每次拖动重复创建播放器。 */
+private class SpatialScrapeAudio {
+    private data class SoundProfile(
+        val freqHz: Int,
+        val wear: Int,
+        val repaired: Boolean,
+    )
+
+    private var source: Entity? = null
+    private var controller: AudioStreamPlayerController? = null
+
+    @Volatile
+    private var profile = SoundProfile(freqHz = 320, wear = 0, repaired = false)
+
+    @Volatile
+    private var audible = false
+
+    // 以下状态只由音频回调线程访问
+    private val random = Random(0x1E05)
+    private var phase = 0.0
+    private var filteredNoise = 0f
+    private var envelope = 0f
+    private var frameIndex = 0L
+    private var pcmLogged = false
+
+    fun attach(content: SpatialViewContent) {
+        if (source != null) return
+        runCatching {
+            val audioSource = Entity().apply {
+                setName("inspection_scrape_audio")
+                components[TransformComponent::class.java] = TransformComponent().apply {
+                    setPosition(Vector3(0f, 1.35f, -1.18f))
+                }
+                components[ObjectAudioComponent::class.java] = ObjectAudioComponent().apply {
+                    volume = 0.7f
+                    reverbVolume = 0.04f
+                    distanceAttenuationMode = DistanceAttenuationMode.FIXED
+                }
+            }
+            content.addEntity(audioSource)
+            source = audioSource
+
+            val config = AudioStreamConfig(
+                AudioChannelLayoutType.STANDARD,
+                "",
+                AudioChannelLayout.OUTPUT_LAYOUT_MONO,
+                AmbisonicsType.NONE,
+                AudioFormat(
+                    AudioFormat.AudioChannelDataType.INT16,
+                    SAMPLE_RATE,
+                    true,
+                    true,
+                ),
+            )
+            controller = audioSource.prepareAudioStream(
+                config,
+                object : AudioStreamDataCallback {
+                    override fun onMoreData(data: AudioStreamBufferData) = fillPcm(data)
+                },
+            )
+            Log.i(TAG, "audio stream attached, controller=${controller != null}")
+        }.onFailure {
+            Log.e(TAG, "audio stream attach failed", it)
+        }
+    }
+
+    fun start(region: LensRegion, x: Float) {
+        Log.i(TAG, "start request ${region.id}, source=${source != null}, controller=${controller != null}")
+        profile = SoundProfile(region.hapticFreqHz, region.wear, region.repaired)
+        source?.components?.get(TransformComponent::class.java)?.setPosition(
+            Vector3(x, 1.35f, -1.18f)
+        )
+        audible = true
+        val player = controller
+        if (player == null) {
+            Log.w(TAG, "start deferred: controller not ready")
+            return
+        }
+        runCatching {
+            val wasPlaying = player.isPlaying()
+            if (!wasPlaying) player.play()
+            Log.i(
+                TAG,
+                "start ${region.id}, wasPlaying=$wasPlaying, playing=${player.isPlaying()}, " +
+                    "freq=${region.hapticFreqHz}, wear=${region.wear}, x=$x",
+            )
+        }.onFailure {
+            Log.e(TAG, "audio stream start failed", it)
+        }
+    }
+
+    fun stop() {
+        if (!audible) return
+        audible = false
+        Log.i(TAG, "stop")
+    }
+
+    fun close() {
+        audible = false
+        runCatching { controller?.close() }.onFailure {
+            Log.w(TAG, "audio stream close failed", it)
+        }
+        controller = null
+        source = null
+    }
+
+    private fun fillPcm(data: AudioStreamBufferData) {
+        val buffer = data.buffer
+        val current = profile
+        buffer.clear()
+        buffer.order(ByteOrder.LITTLE_ENDIAN)
+        repeat(data.frameCount.toInt()) {
+            val target = if (audible) 1f else 0f
+            envelope += (target - envelope) * 0.0012f
+
+            val white = random.nextFloat() * 2f - 1f
+            val brightness = 0.08f + current.freqHz / 320f * 0.28f + current.wear / 100f * 0.08f
+            filteredNoise += brightness * (white - filteredNoise)
+            phase = (phase + current.freqHz * 4.0 / SAMPLE_RATE) % 1.0
+            val tone = sin(phase * 2.0 * PI).toFloat()
+
+            // 有拆修史的分区每 400ms 插入一个 100ms 的低音量间歇
+            val gate = if (current.repaired && frameIndex % 19_200L >= 14_400L) 0.18f else 1f
+            val texture = filteredNoise * 0.82f + white * (0.025f + current.wear * 0.00035f) + tone * 0.07f
+            val gain = (0.14f + current.wear * 0.0012f) * gate * envelope
+            val sample = (texture * gain).coerceIn(-1f, 1f)
+            buffer.putShort((sample * Short.MAX_VALUE).toInt().toShort())
+            frameIndex++
+        }
+        if (!pcmLogged && data.frameCount > 0) {
+            pcmLogged = true
+            Log.i(TAG, "pcm callback frames=${data.frameCount}, audible=$audible, envelope=$envelope")
+        }
+    }
+
+    private companion object {
+        const val TAG = "LensAudio"
+        const val SAMPLE_RATE = 48_000
+    }
+}

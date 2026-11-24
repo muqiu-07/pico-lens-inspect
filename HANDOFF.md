@@ -1,0 +1,278 @@
+# HANDOFF — AI 镜头验收台（PICO Space Program 2026）
+
+> 新任务启动方式：把这句发给助手——
+> **「读 pico-lens-inspect/HANDOFF.md，按第 12 节继续。」**（3D 方案已定 A，无需再选）
+> 本文档是唯一可信的交接源；对话上下文不会跨任务保留。
+> **最近核对：2026-11-23，已逐条对照源码（HomeStage.kt 1340 行 / LensSpec.kt 225 行）与模拟器实跑验证。**
+
+---
+
+## 1. 项目定位
+
+- 产品名：**AI 镜头验收台**（包名 `com.example.lensinspect`）
+- 赛道：PICO Space Program 2026 · **最佳 PICO Spatial 空间应用**（¥60,000 + 每组 1 台 PICO Space Pro）
+- 一句话：在空间里用「刮擦揭示 + 触觉编码 + 空间音频」验一只二手镜头，输出验收报告
+- 差异化：把镜头内部「磨损 / 公差 / 拆修史」编码成可触摸的脉冲节奏（基频=精度等级，强度=磨损，跳拍=拆修史）
+- 目标分数：**90+**（当前 62–68，一周计划后 82–86）
+
+## 2. 赛事硬信息
+
+| 节点 | 时间 |
+|---|---|
+| 报名 | 2026-10-29 起 |
+| 作品提交开放 | 2026-11-25 |
+| **提交截止（版本锁定）** | **2026-12-19 09:00** |
+| 初筛 | 12-19 ~ 12-23 |
+| 决赛名单公布 | 12-24 |
+| 线下真机调试 | 北京/上海/广州字节工区，时间待公布 |
+| 决赛路演 | 12-26 北京大钟寺 F3 |
+
+提交要求：
+- **必须关联 GitHub 仓库**（私有库需向 PICO 分享 Deploy Key）
+- 评分：创新 25 / 界面视觉 15 / 交互体验 15 / 功能设计 25 / 完成度 10 / 路演 10
+- 交互体验明文要求：**支持多窗口**、运用 3D 内容 / 空间交互 / 空间音频 / MR、手柄手势自然
+- 完成度：**开源、可被二次开发有额外加分**
+
+## 3. 技术栈与代码地图
+
+- Kotlin 2.1.20 + Compose + PICO Spatial SDK 6.2.8（BOM）
+- 依赖：`spatial.core` / `spatial.foundation` / `spatial.ui.{platform,foundation,design,sense,tracking}`
+- 仓库源：`https://artifact.bytedance.com/repository/Volcengine`（已配在 `settings.gradle.kts`）
+- **项目没有 git 仓库**（`git status` 报 not a git repository）→ 提交前必须初始化并推 GitHub
+
+关键文件：
+- `app/src/main/java/com/example/lensinspect/content/HomeStage.kt` — 三窗口入口 + 共享状态 + 验货台绘制
+  - `HomeStage()`：创建 3 个 AttachmentPanel，持有选中机型 / 覆盖率 / 报告 / 验货历史
+  - `ModelLibraryPanel()` 左窗、`InspectionBench()` 中窗、`InspectionReportPanel()` 右窗、`SidePanel()` 侧栏壳
+- `app/src/main/java/com/example/lensinspect/content/LensSpec.kt` — 数据模型与触觉参数
+- `run-emulator.ps1` — 启动模拟器 + 安装 APK + 拉起应用（后台常驻）
+
+`HomeStage.kt` 关键位置（2026-11-23 实测行号，编辑后以函数名为准）：
+| 行号 | 内容 |
+|---|---|
+| 72 | `READ_THRESHOLD = 0.22f` |
+| 82 `HomeStage()` | 3 个 AttachmentPanel + `initial`/`update` 双写位姿：左 (-0.64, 1.35, -1.30, yaw 22°)、中 (0, 1.35, -1.25)、右 (0.64, 1.35, -1.30, yaw -22°)，面板 680×1650 / 1650×1210 / 680×1650 |
+| 96 `generateReport()` | 生成报告 + 归档历史；**先 `history.removeAll { it.modelKey == model.key }` 再插入队首 → 每机型只保留最新一条** |
+| 163 `InspectionBench()` | 中窗全部交互状态（yaw/pitch/scraping/cells/traces/locked/heal/pulse/zoom） |
+| 188 `LaunchedEffect(model.key)` | 切机型整体清空（含 yaw/pitch 归零、heal 归 1） |
+| 202 `mark()` / 222 `addScrape()` | 14px 网格哈希累积覆盖率；垂直方向吸附进 skin 带 + 采样点间 5px 插值补点 |
+| 239 `finishScrape()` | 愈合 420ms，每 4 个笔画点留 1 个 trace |
+| 251 `runDemo()` / 275 | 启动 9s 后自动刮 GLASS，持续 12s |
+| 333 `toDesign()` | **逆向还原 3D 变换**：先按 -pitch 绕镜筒中心旋转，再除以 `abs(cos(yaw))` 水平压缩 → 旋转后刮擦仍能对准镜筒 |
+| 347 `detectDragGestures` | 命中带容差（x ±8、y ±18）→ 刮擦；**框外拖拽 `locked = null`**；`onDrag` 非刮擦时 yaw 累加 0.30/px、pitch 0.10/px |
+| 365–366 | **yaw 已支持 360° 环绕**（`%360` 归一到 ±180），pitch 钳制 ±22° |
+| 417–456 | 细节卡：`locked ?: lastRead`，点击切换锁定，`zoom` 1.35；紧凑横条位于 TopCenter +104dp |
+| 458–517 | 触觉校准三 chips（原厂/轻磨损/拆修），直发 4 次脉冲 |
+| 523 `SidePanel()` | 侧栏统一壳：22dp 圆角 + 三段垂直渐变 + 高光/暗收/光条/描边 |
+| ~604 `ModelLibraryPanel()` | 左窗：机型卡 + 验货历史（空态文案） |
+| ~727 `InspectionReportPanel()` | 右窗：已读分区/重点复查/光学件/机械件分类清单 + 生成报告按钮 |
+| ~880 `drawScene()` | 场景绘制：端盖椭圆、金属渐变、剖面、全息网格、多层投影、环境光晕、台面反射 |
+
+## 4. 数据模型（LensSpec.kt，勿随意改结构）
+
+`RegionId`：MOUNT 卡口螺纹 / GLASS 镜片组 / APERTURE 光圈叶片 / AF_MOTOR 对焦马达 / OIS 防抖组件
+`RegionCategory`：GLASS+APERTURE → 光学件；其余 → 机械件（**分类统计已实现**，见 414 行）
+`flagged = wear >= 65 || repaired`
+
+| key | 名称 | 元素数 | wearProfile [M,G,A,F,O] | 拆修 | flagged 分区 |
+|---|---|---|---|---|---|
+| 24mm | 24mm 广角 | 5 | 34,10,26,18,30 | 无 | **无** |
+| 50mm | 50mm 标准 | 4 | 78,12,38,22,62 | MOUNT | MOUNT、OIS(62) |
+| 85mm | 85mm 人像 | 5 | 22,30,48,36,20 | OIS | OIS |
+| 100mm | 100mm 微距 | 6 | 12,6,70,52,24 | 无 | APERTURE |
+
+设计坐标系 `1280 × 800`；每款 5 个分区均分 `skinLeft..skinRight`。
+触觉：`hapticPattern()` = level(90+wear*1.5) / freq(90~320Hz) / interval(1000/rate) / skipEvery=3（有拆修）
+
+**注意：24mm 没有任何 flagged 分区，无法产生「◉ 复查」。这是数据覆盖缺口，不是 bug。**
+
+## 5. 已实现功能
+
+- 三窗口：左机型/历史、中验货台、右分类报告（680×1650 / 1650×1210 / 680×1650，弧形排布；可见间隙约为原版一半）
+- 深色玻璃拟态：上缘泛白高光、底部暗收、强调光条、青色描边；中窗多层投影 + 环境光晕 + 镜筒高光/边光/端盖金属环
+- 4 款机型切换，每款几何/磨损/触觉参数不同
+- 刮擦揭示：`cells` 哈希累积覆盖率 → 剖面发光绘制
+- 愈合：松手后 `Animatable` 420ms 归一，痕迹转 `traces` 淡影
+- 已读计数 + 按类别（光学件/机械件）分组清单
+- 复查标记（◉）+ 验收报告生成 + 验货历史归档
+- 信息卡锁定 + 放大（zoom 1.35）+ 框外拖拽解锁
+- **镜筒 360° 水平旋转 + 俯仰 ±22°**，且 `toDesign()` 做逆变换，旋转后刮擦落点仍准确
+- 验货历史：**每机型只保留最新一条**（同 key 先删后插队首），并非完整流水
+- 触觉三种校准模式（原厂/轻磨损/拆修），`Haptic` 直发
+- 自动演示：启动 9s 后自动刮 GLASS，持续 12s（**手动测试前需等约 22s**）；刮擦时整个背景以 4.4s 一轮、`FastOutSlowInEasing` 缓慢呼吸，冷色提亮 alpha 仅 1.5%~4.0%；节奏柱和扫描带固定，校准不再触发快速视觉闪烁（预览 `shots/pulse-soft.mp4`）
+- 空间刮擦音频：单对象音源 + 48kHz 单声道 INT16 实时 PCM；复用分区频率、磨损、拆修参数合成不同音色，音源按分区中心横移；切换分区不重建播放器，松手后包络平滑衰减，流保留复用
+
+## 6. 已验证结论（模拟器 emulator-5554）
+
+> ⚠️ 下表 5 项是在**旧单面板 UI** 上验证的（2026-11-22）。三窗口重构后交互代码路径未变（同一 `InspectionBench`），结论大概率仍成立，但**需要在新 UI 上重测一次**才算数。
+
+| 检验项 | 结果 | 现象 |
+|---|---|---|
+| 24mm 刮擦 4 个分区 | 通过 | 已读 4/5，复查 0（24mm 无 flagged，符合预期） |
+| 切 100mm 状态重置 | 通过 | 全部 ○ 待检，已读 0/5 |
+| 100mm 刮 APERTURE 出复查 | 通过 | 已读 5/5，复查 1，清单显示「◉ 复查 光圈叶片」，结论按钮启用 |
+| 切回 24mm 清空 + 不串台 | 通过 | 已读 0/5，复查 0，100mm 的复查未泄漏 |
+| 状态归属 | 已确认 | 状态**不在** LensModel 实例上，而在 `HomeStage`/`InspectionBench` 的 `remember` 里；`LaunchedEffect(model.key)` 切换时整体清空；切回复用同一不可变实例但拿到全新空状态 |
+
+**2026-11-23 新 UI 实跑确认**（构建 EXIT=0，APK 34.3MB，安装 Success）：
+- 三窗口同时存在于空间，语义树 44 节点：左 window4「01 / LENS LIBRARY + 验货历史 0 条」、中 window11「02 / 验货台 · 已读 1/5」、右 window7「03 / INSPECTION REPORT · 光学件 1/2 · 机械件 0/3」
+- 当前复核截图：`shots/three-window-final-soft.png`（早期 `verify-3panel.png` 已不存在）
+- **曾发现 2 个视觉问题，现已处理**：①左窗出画与相机漂移到近景位姿有关，默认 `(0,0,0)` 下三窗完整；②镜筒已压暗基底与高光，并加强横向明暗分区和端盖阴影（最终截图 `shots/three-window-final-soft.png`）
+
+**2026-11-23 空间音频运行回归**（`:app:assembleDebug` 成功，安装 Success，应用 PID 4716）：
+- `HomeStage.kt` 内 `SpatialScrapeAudio`：一个 `ObjectAudioComponent` 对象音源 + 48kHz / mono / INT16 PCM 流；分区切换只更新 Transform 与合成参数，不重建播放器；`stop()` 清除 audible，PCM 包络平滑衰减，流保留复用；退出时关闭控制器
+- 完整日志链路：`audio stream attached, controller=true` → GLASS `wasPlaying=false, playing=true` → 音频线程 `pcm callback frames=6924, audible=true, envelope=0.99975413` → `stop`。控制器创建、显式播放、PCM 回调与停止路径均实际执行
+- 手动刮擦覆盖五区并核对参数：MOUNT 90Hz / wear 78 / x=-0.256m；GLASS 320 / 12 / -0.128m；APERTURE 260 / 38 / 0m；AF_MOTOR 200 / 22 / +0.128m；OIS 150 / 62 / +0.256m。映射为 `(progress - 0.5) * 0.64m`，五个分区中心的实测声像跨度为 0.512m
+- 同轮三窗回归：已读 5/5、光学件 2/2、机械件 3/3、重点复查 1（50mm MOUNT）；验收报告生成、左栏历史 1 条；无 FATAL / ANR。默认相机 `(0,0,0)` 截图：`shots/spatial-audio-final.png`
+- **验证边界**：以上证明模拟器内 SDK 调用、显式播放状态、PCM 回调、分区参数和交互闭环，不等于已经听到声音；左右定位、音色辨识度、音量/底噪与真实触觉仍需 PICO 真机听测/触测
+
+**2026-11-24 三窗口状态重测（app PID 68712）**
+- 为绕开 host SendInput 坐标漂移，将 `runDemo()` 扩成连续刮 5 个分区（MOUNT → GLASS → APERTURE → AF_MOTOR → OIS），并把触发条件从 `LaunchedEffect(Unit)` 改为 `LaunchedEffect(model.key)`；每机型首次进入自动跑完，不再依赖手动鼠标
+- **4 机型完整跑通**：50mm 已读 5/5 / 复查 2；24mm 5/5 / 1；100mm 5/5 / 1；85mm 5/5 / 1；切回 50mm 再次 auto demo 5/5
+- **历史累积**：每机型 generateReport 后左栏历史 +1，跨镜头切换保留 4 条；与 `generateReport` 里 `history.removeAll { it.modelKey == model.key }; history.add(0, ...)` 的去重逻辑吻合
+- **切镜头清零**：`LaunchedEffect(model.key)` 清空 `coverage`、`strokes`、`traces`、`cells`；切回 50mm 已读 0/5 → auto demo 重跑 → 5/5；未读镜头报告按钮 disabled
+- **愈合行为**：auto demo 结束 `finishScrape()` → `strokes.clear()` + `heal.snapTo(1f)` 回弹动画，视觉轨迹消失但 coverage 状态不回退
+- **相机旋转压测**：`pico-cli capture camera move --horizontal ±60/±120 --relative` 5 轮（+60→+60→-120，共 5×3=15 次 move），全部 `tool_status=SUCCESS`；最终 `camera get` 为 `position=[0,0,0]`、`rotation=[1,0,0,0]`，APP 存活（PID 68712），READ=5/5、HISTORY=4、无 `AndroidRuntime:E` 命中 app PID
+
+**未执行 / 仍需真机的冒烟项**：
+- 锁定卡片后在近/远/镜筒三种位置拖拽的解锁阈值与最小误触距离（需要真机手柄）
+- 刮开+锁定+120° 视角+快速小幅拖拽 5 轮漂移/死锁计数（需真机快速拖拽精度）
+- 真机听到的左右定位、音色辨识度、音量/底噪和真实触觉（`HANDOFF §6 边界`）
+
+## 7. 未完成 / 已知问题
+
+1. ~~**面板内容右侧溢出被裁**~~ → **已随三窗口重构修复**：三块面板全部改为对齐布局，废弃绝对坐标与 `scale(0.60f)`
+2. ~~`scale(0.60f)` 整体缩放补丁~~ → 已删除
+3. 鼠标左键拖拽必须落在 skin band 内，否则转视角 → 用户极易误操作；真机需重新设计判定
+4. ~~无空间音频（评分明写项，缺失）~~ → 已实现分区声像/音色并完成模拟器运行回归；实际可听效果与真实触觉仍待真机验证
+5. ~~单面板~~ → 已是三窗口
+6. 无开源 README、无 GitHub 仓库（2026-11-23 复查：仍无 `.git`）
+7. ~~**左面板出视野**~~ → 已确认近景相机漂移是诱因；当前默认相机 `(0,0,0)` 下 ±0.64m 三窗完整，无需再缩小面板。若复现先用 `pico-cli capture camera get/move` 恢复视角
+8. ~~**中窗镜筒偏白、对比度低**~~ → 已压暗本体/信息皮肤与顶部高光，增加横向明暗分区及端盖阴影；固定区域平均亮度 159.22 → 96.06（约 -40%），见 `shots/material-contrast-fix.png`
+9. `app/src/main/assets/box.usdz`（217KB）是模板遗留，代码未引用，可删
+10. Android Studio / PICO Spatial Plugin / Spatial Editor **均未安装，且确认不需要**（用户已拍板）：全程 Gradle CLI + pico-cli 构建验证；仅当需要 Layout Inspector 或真 3D 场景拼装时再装
+
+## 8. 决策记录
+
+| 决策 | 内容 |
+|---|---|
+| 产品方向 | **A+B 混合**：A 的刮擦/触觉核心 + B 的「列表 → 验货台 → 报告」框架 |
+| 视觉 | **保留深色**，但升级为深色玻璃拟态 + 发光层次（不做浅色学术风） |
+| 3D | **A 伪 3D 精修（已定）**：无真机，B/C 无法验证；且参考视频里没有 3D 模型，质感来自布局/排版/材质 |
+| 架构 | 三窗口全部改为对齐布局，废弃绝对坐标 + 整体 scale |
+| 不改动 | 刮擦/愈合闭环核心逻辑、`LensModel` 数据结构（除非发现状态往返 bug） |
+
+## 9. 3D 方案（已定 A）
+
+**视觉参考**：官方 Demo「AI Spatial Learning」抽帧在 `shots/vid/f01~f10.jpg`（源文件 `C:\Users\hopeautumn\Desktop\spatialsdk.mp4`）。
+关键观察：**视频里没有任何 3D 模型**，三块平面面板弧形排布浮在真实房间中。质感来自 5 件事——
+1. 多面板弧形排布（每块略带 yaw，形成纵深）
+2. 统一材质 + 单一强调色（米白面板 + 一个酒红，其余灰阶）
+3. 大留白 + 高对比排版（标题粗、正文细）
+4. 圆角 + 柔和阴影 + 轻微半透明
+5. 真实房间 passthrough 背景
+
+我们保留第 1/2/3/4 项，配色改暗色；第 5 项模拟器为灰底虚拟环境，真机再验证。
+
+SDK 实测能力（`spatial.core` 6.2.8 反编译确认）：`ModelFormat.GLTF`、`ModelComponent`、`ImageBasedLight`、`Directional/Point/SpotLight`、`DynamicShadow`、`PhysicsWorld/Velocity/Force`、`Animation`、`Particle`、`com.pico.spatial.audio`、`ModelViewInteractableComponent`、`pico-cli editor pack`（Spatial Editor + MCP 编排后打包）。**技术不是瓶颈，但无真机 = 无法验收。**
+
+| 方案 | 做法 | 成本 | 得分 | 风险 |
+|---|---|---|---|---|
+| **A 伪 3D 精修（推荐）** | 保留 Canvas，加多层视差、端盖椭圆、金属渐变、环境光条、投影 | 1–2 天 | +1~2 | 低 |
+| B 半真 3D | UI 仍 Compose，中央嵌 ECS 3D 模型实体，刮擦仍 2D 覆盖 | ~1 周 | +2~3 | 中（无设备，模拟器可能验证不了） |
+| C 全真 3D | 整台工坊 ECS 化 + 3D raycast 刮擦 | 2 周+ | +4~5 | 高（工期/稳定性/无法验证） |
+
+**选 A 的理由**：①用户无 PICO 真机，B/C 的效果无法验证，只能盲改；②参考视频的质感并非来自 3D 模型，而是多面板排布与排版材质，A 就能达到；③「功能设计 25 分」的边际收益更高（多机型/报告/历史能涨 5~6 分）。B 的触发条件：12-10 前已稳定 85 分且有富余时间。
+
+## 10. 90+ 路线图（按评分项）
+
+| 评分项 | 分值 | 目标分 | 关键动作 |
+|---|---|---|---|
+| 创新 | 25 | 22–24 | 触觉编码 + 空间音频 + 刮擦剖面三感同步；把触觉可视化（波形）给评委看 |
+| 界面视觉 | 15 | 13–14 | 深色玻璃拟态、统一设计系统、动效、封面图 |
+| 交互体验 | 15 | 13–14 | **三窗口** + 360° 旋转 + 空间音频 + 手柄抓取 |
+| 功能设计 | 25 | 22–24 | 4–6 机型差异化、验货历史、报告导出、空/错状态 |
+| 完成度 | 10 | 9–10 | 闭环 + **GitHub 开源 + README + 数据格式可扩展** |
+| 路演 | 10 | 8–9 | 3 分钟脚本：列表 → 选机 → 刮擦(触觉+音频+剖面) → 复查 → 报告 |
+
+## 11. 环境与命令
+
+**环境状态（2026-11-23 已修）**
+- `ANDROID_HOME` / `ANDROID_SDK_ROOT` 已设为**用户级环境变量** = `C:\Users\hopeautumn\.cache\android-sdk`；`pico-cli doctor` 现为 `[ok] Android SDK`，仅剩性能诊断工具一个非阻塞 warn
+- 本机无 Android Studio；JDK 在 `D:\JDK`（21）
+- **pico-cli 0.7.0**，`pico-sgs 0.1.13 ready`（3D 生成服务可用，需豆包账号登录）
+
+**pico-cli 0.7.0 新增可用能力（别再用老办法硬绕）**
+| 命令 | 用途 |
+|---|---|
+| `pico-cli camera reset` | 复位观察相机（视角漂移时先用它，比重启模拟器快） |
+| `pico-cli camera move/orbit/track` | Smart View：绕物体转、跟拍、边动边录演示视频（路演素材） |
+| `pico-cli emulator start --watch -y` | 启动模拟器并保活，adb 断开会自动重启 |
+| `pico-cli capture` | 截图**和录屏** |
+| `pico-cli doctor` | 环境自检（exit 4 = 仅有非阻塞 warn，不是失败） |
+| SGS 3D 生成 | 文本/参考图生成 GLB，免建模；若未来重启 3D 方案，资产不再是瓶颈 |
+
+- ADB：`C:\Users\hopeautumn\.cache\android-sdk\platform-tools\adb.exe`，设备 `emulator-5554`
+- 模拟器/应用拉起：`powershell -File pico-lens-inspect\run-emulator.ps1`（后台常驻，装 APK + 启动）
+- 构建：`.\gradlew.bat :app:assembleDebug`（在 `pico-lens-inspect` 目录）
+- 安装：`adb -s emulator-5554 install -r app\build\outputs\apk\debug\app-debug.apk`
+- 启动：`adb -s emulator-5554 shell am start -n com.example.lensinspect/.platform.LaunchActivity`
+- 语义查询：`pico-cli interact query --package com.example.lensinspect --format json`
+- 语义点击：`pico-cli interact act --package com.example.lensinspect --text "24mm 广角" --action click --format json`
+- 截图（唯一有效方式）：`pico-cli capture screenshot --spatial --size 1920x1080 --out shots\x.png`
+- 日志：`adb -s emulator-5554 logcat -d --pid=<pid> | Select-String "FATAL|Exception|ANR"`
+
+**环境坑（务必记住）**
+1. `computer_use` 子代理在本机不可用 → 鼠标操作改用 PowerShell `SetCursorPos` + `mouse_event`；先 `SetProcessDpiAwareness(2)`，再 `SetWindowPos(HWND_TOPMOST, 0x43)`，窗口标题精确为 `"PICO Emulator - 6.2.1"`
+2. 模拟器窗口常被 Unity/学习通/微信遮挡；`adb screencap` 对 Spatial 层返回黑屏，只有 `pico-cli capture --spatial` 有效
+3. 模拟器相机位姿会漂移（重启后视角不同），面板可能不在视野中央；右键拖拽可调整，也可用 `pico-cli capture camera get/move/reset` 检查和恢复视角（本次相机 z=-0.595m 导致侧窗出画，后移 0.65m 后恢复三窗全景）
+4. 应用启动后 9s 自动演示、持续 12s，手动测试前等约 22s
+5. 模拟器进程曾被后台作业杀掉；用 `run-emulator.ps1` 常驻可避免
+6. 模拟器刚启动时 `adb devices` 显示 **offline**，直接 install 会失败 → 先 `adb -s emulator-5554 wait-for-device`，再确认 `getprop sys.boot_completed = 1` 才装机
+7. `pico-cli doctor` 退出码 4 只代表有非阻塞 warn，不要当成失败重试
+
+## 12. 下一步（新任务从这里接）
+
+1. ~~确认 3D 方案~~ → **已定 A（伪 3D 精修），不再讨论 B/C**
+2. ~~三窗口重构~~ → **已完成并验证**：左「机型 + 验货历史」/ 中「验货台」/ 右「分类清单 + 报告」，全部对齐布局；弧形排布实测有效（见第 3 节位姿参数）。已验证：机型切换三窗同步清空、生成报告写入右栏结论并归档到左栏历史（紧凑放大版 `shots/three-window-compact-final.png`；柔和背景与材质修复最终版 `shots/three-window-final-soft.png`；早期 `three-window-final.png` / `verify-3panel.png` 已不存在，勿再引用）
+3. ~~材质升级~~ → **已完成**：侧栏玻璃拟态（高光/暗收/光条/描边）、中窗伪 3D 精修（多层投影、环境光晕、顶部视差高光、底部冷边光、端盖金属环、台面反射）；细节卡改为紧凑横条避免压住镜身；镜筒偏白与体积感不足已在下方视觉修复中处理
+
+**当前优先级（2026-11-23 重排）**
+1. ~~**视觉修复**~~ → **已完成并复核**：默认 `(0,0,0)` 相机下三窗完整；镜筒压暗并加强明暗分区/端盖阴影；全背景柔和呼吸替代局部闪烁（`shots/three-window-final-soft.png`）
+2. ~~空间音频~~ → **已实现并完成模拟器运行回归**：单对象音源 + 实时 PCM，五分区声像/频率/磨损参数随刮擦更新，播放/回调/停止日志齐全；三窗与报告闭环通过（`shots/spatial-audio-final.png`）。真实听感、声像定位和触觉保留真机验收，不以截图或控制器初始化代替
+3. 在新三窗口 UI 上**重测**第 6 节 5 项状态结论 + 补测第 2/3 步冒烟测试（锁定阈值、极限组合压测）
+4. 内容补全：4 机型差异化文案（几何/磨损/触觉已差异化，剩描述与报告措辞）
+5. 开源包装：`git init` → GitHub → README（一键运行、数据格式说明）→ 提交（**12-19 09:00 前必须完成**）
+6. 路演脚本 + 用 `pico-cli camera` + `capture` 录演示视频
+
+**三窗口经验（下次别踩）**
+- 侧栏内容必须按画布高度排得下；620×1100 放 4 张机型卡会溢出被裁，改 620×1500 后正常
+- 面板位姿要在 `initial` 和 `update` 各设一次，只设 `initial` 会被锚点初始化覆盖回中央
+- 侧栏 x 超过 ±1.1m 会离开视锥；当前 ±0.64m + 22° yaw，配合放大约 10% 的面板收紧可见间隙
+- ±0.64m 在近景相机 `z=-0.595m` 下会出视野，但默认 `(0,0,0)` 下三窗完整；验证布局前必须先用 `capture camera get` 记录位姿，不要把相机漂移误判为面板尺寸问题
+
+---
+
+## 13. 赛事调研结论（2026-11-22/23，别再重复查）
+
+**这是首届比赛，目前没有获奖作品可对。**
+- 官网只有 2 条演示视频：`spatialsdk.mp4`（AI Spatial Learning，三面板弧形排布，已抽帧 `shots/vid/f01~f10.jpg`）、`unitymr.mp4`（真实后院 passthrough + 虚拟狗 + 气球，已抽帧 `shots/ref/u01~u08.jpg`）
+- 页面 AWARDS 区的「优秀 PICO Spatial 空间应用（5组）」是**奖项名**，不是作品名单
+- 作品 11-25 才开始提交、12-26 才决赛 → 任何"往届获奖作品"的说法都是编的
+- Vibe Lab 社区刚上线，作品量少，无可对标对象
+
+**可参考的官方示例截图（已下载到 `shots/ref/`）**
+| 文件 | 内容 | 对我们的启发 |
+|---|---|---|
+| `welcome.webp` | Welcome Space：浅色玻璃面板，**左侧真 3D 头显模型** + 右侧商品卡网格 + "+" 胶囊按钮 + 底部 dock | 3D 主体与数据卡同屏的排版方式 |
+| `anim.webp` | Animation 示例：**3D 机器人悬浮在面板之外**，面板里只有缩略图按钮与标签 | **主体不必塞进面板**，镜头可悬浮在空间、面板只放数据 |
+| `phys.webp` / `x1.webp` / `hand.webp` | 物理 / 其他示例 / 手势追踪 | 参考 |
+
+**同领域商业产品参考（非本赛事）**：JigSpace（visionOS 3D 拆解/装配，爆炸视图 + 分步引导）、Dynamics 365 Guides / Taqtile Manifest（工业检验：步骤引导 + 勾选 + 报告）。我们缺的"分步引导 + 标注引出线 + 检验勾选 → 报告"已被它们验证过形态。
+
+**⚠️ 3D 决策的前提已变化（仅记录，不擅自改决策）**
+第 8/9 节选方案 A 的两条理由是"无真机无法验证"和"没有 3D 资产能力"。11-22 调研发现：
+1. **模拟器可以渲染真 3D 模型**（Welcome Space 示例就是 GLTF 模型跑在模拟器里）
+2. **pico-cli 0.7.0 自带 SGS 3D 生成**，文本/参考图即可生成 GLB，不需要建模能力
+3. **模拟器支持 webcam 手势追踪（26 关节）**，真机前可验证抓握
+→ 若日后要冲 90+，方案 B（面板保持 Compose，镜头作为真 3D 实体悬浮在面板外，刮擦仍 2D 覆盖）的验证与资产障碍都已消除。**但在用户明确改决策之前，仍按方案 A 执行。**
