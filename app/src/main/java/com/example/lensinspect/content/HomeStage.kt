@@ -371,24 +371,30 @@ private fun InspectionBench(
                         val pxScale = scale * density.density
                         val oxPx = originX * density.density
                         val oyPx = originY * density.density
-                        val pivotPx = Offset(
+                        val midYPx = oyPx + (model.top + model.bottom) / 2f * pxScale
+                        val bodyCenterPx = Offset(
                             oxPx + (model.left + model.right) / 2f * pxScale,
-                            oyPx + (model.top + model.bottom) / 2f * pxScale,
+                            midYPx,
                         )
-                        // 逆向还原 3D 变换（俯仰 + 水平压缩），旋转后刮擦仍能对准镜筒
+                        // 逆向还原与绘制完全一致的三层变换：scale(zoom) → rotate(pitch) → scale(sx)
                         fun toDesign(value: Offset): Offset {
-                            val rad = Math.toRadians(-pitch.toDouble())
-                            val c = cos(rad).toFloat()
-                            val sn = sin(rad).toFloat()
-                            val dx = value.x - pivotPx.x
-                            val dy = value.y - pivotPx.y
-                            val rx = dx * c - dy * sn
-                            val ry = dx * sn + dy * c
-                            val sx = max(0.10f, abs(cos(Math.toRadians(yaw.toDouble())).toFloat()))
-                            return Offset(
-                                (pivotPx.x + rx / sx - oxPx) / pxScale,
-                                (pivotPx.y + ry - oyPx) / pxScale,
-                            )
+                            val zoomPivotPx = locked?.let { id ->
+                                val region = model.byId(id)
+                                Offset(
+                                    oxPx + (region.xStart + region.xEnd) / 2f * pxScale,
+                                    midYPx,
+                                )
+                            } ?: bodyCenterPx
+                            return ViewMapping(
+                                scale = pxScale,
+                                originX = oxPx,
+                                originY = oyPx,
+                                bodyCenter = bodyCenterPx,
+                                zoomPivot = zoomPivotPx,
+                                zoom = zoom,
+                                pitchDeg = pitch,
+                                yawDeg = yaw,
+                            ).screenToDesign(value)
                         }
                         detectDragGestures(
                             onDragStart = { position ->
