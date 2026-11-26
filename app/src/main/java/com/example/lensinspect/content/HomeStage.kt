@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,8 +25,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -58,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,6 +125,59 @@ private fun changeText(record: InspectionRecordV2): String = when {
 
 private fun recordTime(record: InspectionRecordV2): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(record.timestamp))
+
+/** 面板顶部 56dp 拖拽条：拖动改世界位姿，双击复位。 */
+@Composable
+private fun PanelDragBar(
+    onDrag: (Float, Float) -> Unit,
+    onReset: () -> Unit,
+) {
+    val view = LocalView.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 10.dp)
+                .width(48.dp)
+                .height(4.dp)
+                .background(TextDim.copy(alpha = 0.4f), RoundedCornerShape(2.dp)),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { view.parent?.requestDisallowInterceptTouchEvent(true) },
+                        onDragEnd = { view.parent?.requestDisallowInterceptTouchEvent(false) },
+                        onDragCancel = { view.parent?.requestDisallowInterceptTouchEvent(false) },
+                    ) { change, amount ->
+                        change.consume()
+                        onDrag(amount.x, amount.y)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { onReset() })
+                },
+        )
+    }
+}
+
+/** 给任意面板内容叠加拖拽条，不改变原有内部布局。 */
+@Composable
+private fun PanelChrome(
+    onDrag: (Float, Float) -> Unit,
+    onReset: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        content()
+        PanelDragBar(onDrag = onDrag, onReset = onReset)
+    }
+}
 
 @Composable
 fun HomeStage() {
@@ -215,57 +272,213 @@ fun HomeStage() {
         }
     }
 
+    val panelPoses = remember {
+        mutableStateMapOf<String, PanelPose>().apply { putAll(DefaultPanelPoses) }
+    }
+    // initial 只执行一次，且第 4 块 dock 的实体可能晚于它注册；这里保存实体引用做兜底
+    val panelEntities = remember { mutableMapOf<String, Entity>() }
+    val addedPanels = remember { mutableSetOf<String>() }
+
+    fun applyPose(id: String, pose: PanelPose) {
+        panelEntities[id]?.components?.get(TransformComponent::class.java)?.apply {
+            setPosition(Vector3(pose.x, pose.y, pose.z))
+            setEulerAngles(EulerAngles(0f, pose.yaw, 0f))
+        }
+    }
+
+    fun nudgePanel(id: String, dx: Float, dy: Float) {
+        val pose = panelPoses[id] ?: return
+        val next = pose.movedBy(dx, dy)
+        panelPoses[id] = next
+        applyPose(id, next)
+    }
+
+    fun resetPanel(id: String) {
+        val pose = DefaultPanelPoses[id] ?: return
+        panelPoses[id] = pose
+        applyPose(id, pose)
+    }
+
+    // 在组合期读一次快照，保证拖拽改状态后 SpatialView 能拿到最新位姿
+    val poses = panelPoses.toMap()
+
     SpatialView(
         modifier = Modifier.fillMaxSize(),
         initial = { content, attachments ->
-            fun placePanel(id: String, x: Float, z: Float, yaw: Float) {
+            DefaultPanelPoses.forEach { (id, pose) ->
                 attachments.entity(id)?.apply {
-                    components[TransformComponent::class.java]?.apply {
-                        setPosition(Vector3(x, 1.35f, z))
-                        setEulerAngles(EulerAngles(0f, yaw, 0f))
-                    }
+                    panelEntities[id] = this
+                    applyPose(id, pose)
                     content.addEntity(this)
+                    addedPanels.add(id)
                 }
             }
-            placePanel("model_library", -0.64f, -1.30f, 22f)
-            placePanel("inspection_bench", 0f, -1.25f, 0f)
-            placePanel("inspection_report", 0.64f, -1.30f, -22f)
+            scope.launch {
+                repeat(20) {
+                    delay(150)
+                    attachments.entity("stage_dock")?.let { entity ->
+                        if (addedPanels.add("stage_dock")) content.addEntity(entity)
+                        panelEntities["stage_dock"] = entity
+                        applyPose("stage_dock", poses.getValue("stage_dock"))
+                    }
+                }
+            }
             scrapeAudio.attach(content)
         },
-        update = { _, attachments ->
-            fun updatePanelPose(id: String, x: Float, z: Float, yaw: Float) {
-                attachments.entity(id)?.components?.get(TransformComponent::class.java)?.apply {
-                    setPosition(Vector3(x, 1.35f, z))
-                    setEulerAngles(EulerAngles(0f, yaw, 0f))
+        update = { content, attachments ->
+            poses.forEach { (id, pose) ->
+                attachments.entity(id)?.let { entity ->
+                    if (addedPanels.add(id)) content.addEntity(entity)
+                    panelEntities[id] = entity
+                    applyPose(id, pose)
                 }
             }
-            updatePanelPose("model_library", -0.64f, -1.30f, 22f)
-            updatePanelPose("inspection_bench", 0f, -1.25f, 0f)
-            updatePanelPose("inspection_report", 0.64f, -1.30f, -22f)
         },
         attachments = {
             AttachmentPanel(id = "model_library", size = IntSize(680, 1650)) {
-                ModelLibraryPanel(
-                    selectedKey = modelKey,
-                    history = history,
-                    onSelect = ::selectModel,
-                )
+                PanelChrome(
+                    onDrag = { dx, dy -> nudgePanel("model_library", dx, dy) },
+                    onReset = { resetPanel("model_library") },
+                ) {
+                    ModelLibraryPanel(
+                        selectedKey = modelKey,
+                        history = history,
+                        onSelect = ::selectModel,
+                    )
+                }
             }
             AttachmentPanel(id = "inspection_bench", size = IntSize(1650, 1210)) {
-                InspectionBench(model = model, coverage = coverage, audio = scrapeAudio)
+                PanelChrome(
+                    onDrag = { dx, dy -> nudgePanel("inspection_bench", dx, dy) },
+                    onReset = { resetPanel("inspection_bench") },
+                ) {
+                    InspectionBench(model = model, coverage = coverage, audio = scrapeAudio)
+                }
             }
             AttachmentPanel(id = "inspection_report", size = IntSize(680, 1650)) {
-                InspectionReportPanel(
-                    model = model,
-                    coverage = coverage,
-                    lastRecord = lastRecord,
-                    history = history,
-                    onGenerateReport = ::generateReport,
-                    onExport = ::exportReport,
-                )
+                PanelChrome(
+                    onDrag = { dx, dy -> nudgePanel("inspection_report", dx, dy) },
+                    onReset = { resetPanel("inspection_report") },
+                ) {
+                    InspectionReportPanel(
+                        model = model,
+                        coverage = coverage,
+                        lastRecord = lastRecord,
+                        history = history,
+                        onGenerateReport = ::generateReport,
+                        onExport = ::exportReport,
+                    )
+                }
+            }
+            AttachmentPanel(id = "stage_dock", size = IntSize(1650, 240)) {
+                PanelChrome(
+                    onDrag = { dx, dy -> nudgePanel("stage_dock", dx, dy) },
+                    onReset = { resetPanel("stage_dock") },
+                ) {
+                    StageDockPanel(
+                        model = model,
+                        coverage = coverage,
+                        onGenerateReport = ::generateReport,
+                    )
+                }
             }
         },
     )
+}
+
+@Composable
+private fun StageDockPanel(
+    model: LensModel,
+    coverage: Map<RegionId, Float>,
+    onGenerateReport: () -> Unit,
+) {
+    val readCount = model.regions.count { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
+    val canGenerate = readCount > 0
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(listOf(Color(0xE6142231), Color(0xE60B1520))),
+                RoundedCornerShape(20.dp),
+            )
+            .border(1.dp, Color(0x33C8E4F5), RoundedCornerShape(20.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 30.dp, vertical = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            // 左：已读计数 + 五分区圆点
+            Row(
+                modifier = Modifier.weight(2f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(text = "已读", color = TextDim, fontSize = 12.sp)
+                    Text(text = "$readCount/5", color = Color.White, fontSize = 30.sp)
+                }
+                Spacer(modifier = Modifier.width(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    model.regions.forEach { region ->
+                        val read = (coverage[region.id] ?: 0f) >= READ_THRESHOLD
+                        val color = when {
+                            read && region.flagged -> Warn
+                            read -> Accent
+                            else -> Color(0xFF2A3949)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .background(color, CircleShape),
+                        )
+                    }
+                }
+            }
+
+            // 中：五段进度条
+            Column(modifier = Modifier.weight(3f)) {
+                Text(text = "剖面触读进度", color = TextDim, fontSize = 11.sp)
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    model.regions.forEach { region ->
+                        val read = (coverage[region.id] ?: 0f) >= READ_THRESHOLD
+                        val color = when {
+                            read && region.flagged -> Warn
+                            read -> Accent
+                            else -> Color(0x33FFFFFF)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(6.dp)
+                                .background(color, RoundedCornerShape(3.dp)),
+                        )
+                    }
+                }
+            }
+
+            // 右：主 CTA
+            Box(
+                modifier = Modifier
+                    .weight(2f)
+                    .height(44.dp)
+                    .background(
+                        if (canGenerate) Accent else Color(0xFF1B2836),
+                        RoundedCornerShape(14.dp),
+                    )
+                    .clickable(enabled = canGenerate, onClick = onGenerateReport),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "生成验收报告",
+                    color = if (canGenerate) Color(0xFF04141F) else TextDim,
+                    fontSize = 15.sp,
+                )
+            }
+        }
+    }
 }
 
 @Composable
