@@ -1,5 +1,6 @@
 package com.example.lensinspect.content
 
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
@@ -35,9 +36,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -86,6 +89,7 @@ import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -98,6 +102,7 @@ private val Warn = Color(0xFFFF9A5C)
 private val Pass = Color(0xFF2C6B4A)
 private val TextDim = Color(0xFF93A6BE)
 private const val READ_THRESHOLD = 0.22f
+private const val BEAT_TAG = "LensBeat"
 
 private fun verdictColor(verdict: Verdict): Color = when (verdict) {
     Verdict.PASS -> Pass
@@ -288,6 +293,17 @@ private fun InspectionBench(
     val heal = remember { Animatable(1f) }
     val pulse = remember { Animatable(0f) }
     val zoom by animateFloatAsState(if (locked != null) 1.35f else 1f, tween(320))
+    // 三感共用的绝对时间节拍：触觉按 t0 + n*interval 对齐，视觉读同一相位
+    val beatClock = remember { BeatClock() }
+    val beatFraction by produceState(0f, scraping, activeRegion) {
+        if (!scraping) {
+            value = 0f
+            return@produceState
+        }
+        while (true) {
+            withFrameNanos { value = beatClock.fraction(SystemClock.uptimeMillis()) }
+        }
+    }
 
     // 切换机型时清空该机的检查状态，避免上一支镜头的标记串台
     LaunchedEffect(model.key) {
@@ -388,9 +404,11 @@ private fun InspectionBench(
         if (!scraping) return@LaunchedEffect
         val region = activeRegion?.let { model.byId(it) } ?: return@LaunchedEffect
         val pattern = region.hapticPattern()
-        var index = 0
+        beatClock.start(SystemClock.uptimeMillis(), pattern.intervalMs)
+        var index = 0L
         while (scraping) {
-            val skip = pattern.skipEvery > 0 && index % pattern.skipEvery == pattern.skipEvery - 1
+            val skip = pattern.skipEvery > 0 && index % pattern.skipEvery == pattern.skipEvery - 1L
+            val firedAt = SystemClock.uptimeMillis()
             if (!skip) {
                 runCatching {
                     haptic.feedback(
@@ -402,9 +420,12 @@ private fun InspectionBench(
                         HandController.Right,
                     )
                 }
+                Log.i(BEAT_TAG, "haptic idx=$index at=$firedAt fraction=${beatClock.fraction(firedAt)}")
             }
             index++
-            delay(if (skip) pattern.intervalMs * 2 else pattern.intervalMs)
+            // 按绝对拍点对齐，而非 delay(interval) 累加；错过的拍直接跳过
+            val nextAt = beatClock.advanceTo(beatClock.beatAt(index), SystemClock.uptimeMillis())
+            delay(maxOf(0L, nextAt - SystemClock.uptimeMillis()))
         }
     }
 
@@ -515,6 +536,8 @@ private fun InspectionBench(
                     zoom = zoom,
                     heal = heal.value,
                     pulseLevel = pulse.value,
+                    beatFraction = beatFraction,
+                    scraping = scraping,
                 )
             }
 
@@ -1101,6 +1124,12 @@ private fun InspectionReportPanel(
                             }
                         }
                     }
+                    Text(
+                        text = "听感映射（刻意可听化 ×4）：卡口 360 · 镜片 1.28k · 光圈 1.04k · 马达 800 · 防抖 600 Hz",
+                        color = if (pass) Color(0xFFB9D9C8) else TextDim,
+                        fontSize = 9.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                 }
             }
         }
@@ -1170,6 +1199,8 @@ private fun DrawScope.drawScene(
     zoom: Float,
     heal: Float,
     pulseLevel: Float,
+    beatFraction: Float,
+    scraping: Boolean,
 ) {
     val s = min(size.width / LensSpec.DESIGN_W, size.height / LensSpec.DESIGN_H)
     val ox = (size.width - LensSpec.DESIGN_W * s) / 2f
@@ -1453,6 +1484,23 @@ private fun DrawScope.drawScene(
                 }
             }
             drawPath(holes, Accent.copy(alpha = 0.55f), style = Stroke(width = L(1.4f)))
+
+            // 已读分区剖面边缘按同一拍点向外扩散；画在 clipPath 外，静止时不留环
+            if (scraping) {
+                model.regions.forEach { region ->
+                    if ((coverage[region.id] ?: 0f) < READ_THRESHOLD) return@forEach
+                    val cx = X((region.xStart + region.xEnd) / 2f)
+                    val cy = Y(midY)
+                    val radius = L(30f) + L(6f) * beatFraction
+                    drawCircle(
+                        color = (if (region.flagged) Warn else Accent)
+                            .copy(alpha = (1f - beatFraction) * 0.5f),
+                        radius = radius,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = L(2f)),
+                    )
+                }
+            }
             }
 
             // 可刮擦带
@@ -1531,11 +1579,21 @@ private fun DrawScope.drawScene(
         }
     }
 
-    // 节奏柱保持恒定，仅由全背景呼吸层表达刮擦状态
-    for (k in 0..4) {
-        val barH = L(12f) + L(4f) * k
+    // 节奏柱：基准高度=磨损归一化，颜色=三态；每拍统一冲到满格再按 exp(-6t) 衰减
+    val beatBump = if (scraping) exp(-6f * beatFraction) else 0f
+    model.regions.forEachIndexed { k, region ->
+        val wearNorm = 0.35f + region.wear / 100f * 0.65f
+        val baseH = L(52f) * wearNorm
+        val peakH = L(58f)
+        val barH = baseH + (peakH - baseH) * beatBump
+        val read = (coverage[region.id] ?: 0f) >= READ_THRESHOLD
+        val color = when {
+            read && region.flagged -> Warn
+            read -> Accent
+            else -> TextDim
+        }
         drawRoundRect(
-            color = Accent.copy(alpha = 0.55f),
+            color = color.copy(alpha = 0.55f + 0.35f * beatBump),
             topLeft = Offset(X(1032f + k * 14f), Y(258f - barH)),
             size = Size(L(7f), barH),
             cornerRadius = CornerRadius(L(3f)),
@@ -1649,22 +1707,67 @@ private class SpatialScrapeAudio {
         val freqHz: Int,
         val wear: Int,
         val repaired: Boolean,
+        val f1Hz: Float,
+        val f2Hz: Float,
+        val amHz: Float,
     )
+
+    /** 手写 RBJ 带通 biquad，只由音频回调线程访问。 */
+    private class Biquad {
+        private var b0 = 1f
+        private var b1 = 0f
+        private var b2 = 0f
+        private var a1 = 0f
+        private var a2 = 0f
+        private var x1 = 0f
+        private var x2 = 0f
+        private var y1 = 0f
+        private var y2 = 0f
+
+        fun setBandpass(freqHz: Float, q: Float) {
+            val w0 = 2.0 * PI * freqHz / SAMPLE_RATE
+            val alpha = sin(w0) / (2.0 * q)
+            val a0 = 1.0 + alpha
+            b0 = (alpha / a0).toFloat()
+            b1 = 0f
+            b2 = (-alpha / a0).toFloat()
+            a1 = (-2.0 * cos(w0) / a0).toFloat()
+            a2 = ((1.0 - alpha) / a0).toFloat()
+        }
+
+        fun process(input: Float): Float {
+            val output = b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = input
+            y2 = y1
+            y1 = output
+            return output
+        }
+    }
 
     private var source: Entity? = null
     private var controller: AudioStreamPlayerController? = null
 
     @Volatile
-    private var profile = SoundProfile(freqHz = 320, wear = 0, repaired = false)
+    private var profile = SoundProfile(320, 0, false, 4_000f, 6_000f, 0f)
 
     @Volatile
     private var audible = false
 
+    @Volatile
+    private var ringPending = false
+
     // 以下状态只由音频回调线程访问
     private val random = Random(0x1E05)
+    private val formantA = Biquad()
+    private val formantB = Biquad()
+    private var appliedF1 = 0f
+    private var appliedF2 = 0f
     private var phase = 0.0
     private var filteredNoise = 0f
     private var envelope = 0f
+    private var ringing = 0f
+    private var ringSamplesLeft = 0
     private var frameIndex = 0L
     private var pcmLogged = false
 
@@ -1711,7 +1814,15 @@ private class SpatialScrapeAudio {
 
     fun start(region: LensRegion, x: Float) {
         Log.i(TAG, "start request ${region.id}, source=${source != null}, controller=${controller != null}")
-        profile = SoundProfile(region.hapticFreqHz, region.wear, region.repaired)
+        val formant = formantsFor(region.id)
+        profile = SoundProfile(
+            freqHz = region.hapticFreqHz,
+            wear = region.wear,
+            repaired = region.repaired,
+            f1Hz = formant.first,
+            f2Hz = formant.second,
+            amHz = formant.third,
+        )
         source?.components?.get(TransformComponent::class.java)?.setPosition(
             Vector3(x, 1.35f, -1.18f)
         )
@@ -1737,6 +1848,8 @@ private class SpatialScrapeAudio {
     fun stop() {
         if (!audible) return
         audible = false
+        // 松手后由音频线程续上一段 250ms、τ≈320ms 的振铃尾音
+        ringPending = true
         Log.i(TAG, "stop")
     }
 
@@ -1752,23 +1865,55 @@ private class SpatialScrapeAudio {
     private fun fillPcm(data: AudioStreamBufferData) {
         val buffer = data.buffer
         val current = profile
+        if (current.f1Hz != appliedF1 || current.f2Hz != appliedF2) {
+            formantA.setBandpass(current.f1Hz, 2.2f)
+            formantB.setBandpass(current.f2Hz, 3.0f)
+            appliedF1 = current.f1Hz
+            appliedF2 = current.f2Hz
+        }
+        if (ringPending) {
+            ringPending = false
+            ringing = envelope * 0.10f
+            ringSamplesLeft = (RING_DURATION_S * SAMPLE_RATE).toInt()
+        }
         buffer.clear()
         buffer.order(ByteOrder.LITTLE_ENDIAN)
         repeat(data.frameCount.toInt()) {
             val target = if (audible) 1f else 0f
-            envelope += (target - envelope) * 0.0012f
+            envelope += (target - envelope) * if (audible) ATTACK_COEF else RELEASE_COEF
 
             val white = random.nextFloat() * 2f - 1f
             val brightness = 0.08f + current.freqHz / 320f * 0.28f + current.wear / 100f * 0.08f
             filteredNoise += brightness * (white - filteredNoise)
+
+            // 双共振峰：两段手写 biquad 塑造分区的金属 / 玻璃 / 线圈音色
+            val formant = formantA.process(white) * 0.9f + formantB.process(white) * 0.6f
+            val am = if (current.amHz > 0f) {
+                val t = frameIndex / SAMPLE_RATE.toDouble()
+                (1f + 0.35f * sin(2.0 * PI * current.amHz * t)).toFloat()
+            } else {
+                1f
+            }
+
+            // 刻意可听化映射：音高 = 触觉基频 ×4，抬到人耳中频段；常数不改，只做文档化对照
             phase = (phase + current.freqHz * 4.0 / SAMPLE_RATE) % 1.0
             val tone = sin(phase * 2.0 * PI).toFloat()
 
+            if (ringSamplesLeft > 0) {
+                ringing *= RING_DECAY
+                ringSamplesLeft--
+            }
+            val ringTone =
+                (sin(phase * 2.0 * PI) * 0.7 + sin(phase * 4.0 * PI) * 0.3).toFloat() * ringing
+
             // 有拆修史的分区每 400ms 插入一个 100ms 的低音量间歇
             val gate = if (current.repaired && frameIndex % 19_200L >= 14_400L) 0.18f else 1f
-            val texture = filteredNoise * 0.82f + white * (0.025f + current.wear * 0.00035f) + tone * 0.07f
+            val texture = filteredNoise * 0.42f +
+                white * (0.02f + current.wear * 0.00025f) +
+                formant * 0.85f * am +
+                tone * 0.07f
             val gain = (0.14f + current.wear * 0.0012f) * gate * envelope
-            val sample = (texture * gain).coerceIn(-1f, 1f)
+            val sample = (texture * gain + ringTone).coerceIn(-1f, 1f)
             buffer.putShort((sample * Short.MAX_VALUE).toInt().toShort())
             frameIndex++
         }
@@ -1778,8 +1923,22 @@ private class SpatialScrapeAudio {
         }
     }
 
+    private fun formantsFor(id: RegionId): Triple<Float, Float, Float> = when (id) {
+        RegionId.MOUNT -> Triple(1_800f, 3_200f, 0f)
+        RegionId.GLASS -> Triple(4_000f, 6_000f, 0f)
+        RegionId.APERTURE -> Triple(2_400f, 4_800f, 0f)
+        RegionId.AF_MOTOR -> Triple(900f, 1_600f, 7f)
+        RegionId.OIS -> Triple(600f, 1_200f, 5f)
+    }
+
     private companion object {
         const val TAG = "LensAudio"
         const val SAMPLE_RATE = 48_000
+        const val RING_DURATION_S = 0.25
+
+        // 起音 8ms / 释放 240ms / 尾音 τ≈320ms
+        val ATTACK_COEF = (1.0 - exp(-1.0 / (0.008 * SAMPLE_RATE))).toFloat()
+        val RELEASE_COEF = (1.0 - exp(-1.0 / (0.240 * SAMPLE_RATE))).toFloat()
+        val RING_DECAY = exp(-1.0 / (0.320 * SAMPLE_RATE)).toFloat()
     }
 }

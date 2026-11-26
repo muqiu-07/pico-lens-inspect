@@ -95,5 +95,12 @@ internal fun reportText(record: InspectionRecordV2): String = buildString {
         appendLine("本次新增复查：${record.newFlags.joinToString("、")}")
     }
     appendLine()
+    appendLine("听感映射对照表（刻意可听化：音高 = 触觉基频 ×4，偏置到人耳中频段）")
+    appendLine("- 卡口螺纹  触觉 90Hz  → 听感 360Hz   共振峰 1.8k / 3.2kHz")
+    appendLine("- 镜片组    触觉 320Hz → 听感 1.28kHz 共振峰 4.0k / 6.0kHz")
+    appendLine("- 光圈叶片  触觉 260Hz → 听感 1.04kHz 共振峰 2.4k / 4.8kHz")
+    appendLine("- 对焦马达  触觉 200Hz → 听感 800Hz   共振峰 900 / 1.6kHz + 7Hz 调幅")
+    appendLine("- 防抖组件  触觉 150Hz → 听感 600Hz   共振峰 600 / 1.2kHz + 5Hz 调幅")
+    appendLine()
     appendLine("说明：磨损与拆修数据为演示数据，实际验收以真机检测为准。")
 }
