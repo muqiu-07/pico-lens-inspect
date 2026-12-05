@@ -101,12 +101,14 @@ import kotlin.random.Random
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val Accent = Color(0xFF56D6FF)
-private val Warn = Color(0xFFFF9A5C)
-private val Pass = Color(0xFF2C6B4A)
-private val TextDim = Color(0xFF93A6BE)
+private val Accent = Brand.Accent
+private val Warn = Brand.Warn
+private val Pass = Brand.Pass
+private val TextDim = Ink.Secondary
 private const val READ_THRESHOLD = 0.22f
 private const val BEAT_TAG = "LensBeat"
+/** 中窗内容放大倍率：让镜筒占满面板宽度（V4：纵向占比≥32%）。 */
+private const val CONTENT_ZOOM = 1.45f
 
 private fun verdictColor(verdict: Verdict): Color = when (verdict) {
     Verdict.PASS -> Pass
@@ -125,6 +127,30 @@ private fun changeText(record: InspectionRecordV2): String = when {
 
 private fun recordTime(record: InspectionRecordV2): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(record.timestamp))
+
+/** 品牌符号：双同心圆 + 缺口，取光圈叶片意象；全 Canvas 绘制，不使用图片资源。 */
+@Composable
+private fun LensMark(tint: Color = Brand.Accent) {
+    Canvas(modifier = Modifier.size(26.dp)) {
+        val d = this.size.minDimension
+        val r = d / 2f
+        val w = d * 0.070f
+        drawArc(
+            color = tint,
+            startAngle = 34f,
+            sweepAngle = 292f,
+            useCenter = false,
+            topLeft = Offset(w / 2f, w / 2f),
+            size = Size(d - w, d - w),
+            style = Stroke(w),
+        )
+        drawCircle(
+            color = tint.copy(alpha = 0.55f),
+            radius = r * 0.42f,
+            style = Stroke(w * 0.8f),
+        )
+    }
+}
 
 /** 面板顶部 56dp 拖拽条：拖动改世界位姿，双击复位。 */
 @Composable
@@ -398,10 +424,10 @@ private fun StageDockPanel(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.verticalGradient(listOf(Color(0xE6142231), Color(0xE60B1520))),
+                Brush.verticalGradient(listOf(Card.Top, Card.Bottom)),
                 RoundedCornerShape(20.dp),
             )
-            .border(1.dp, Color(0x33C8E4F5), RoundedCornerShape(20.dp)),
+            .border(1.dp, Card.Edge, RoundedCornerShape(20.dp)),
     ) {
         Row(
             modifier = Modifier
@@ -417,7 +443,7 @@ private fun StageDockPanel(
             ) {
                 Column {
                     Text(text = "已读", color = TextDim, fontSize = 12.sp)
-                    Text(text = "$readCount/5", color = Color.White, fontSize = 30.sp)
+                    Text(text = "$readCount/5", color = Ink.Primary, fontSize = 30.sp)
                 }
                 Spacer(modifier = Modifier.width(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -426,7 +452,7 @@ private fun StageDockPanel(
                         val color = when {
                             read && region.flagged -> Warn
                             read -> Accent
-                            else -> Color(0xFF2A3949)
+                            else -> Card.Edge
                         }
                         Box(
                             modifier = Modifier
@@ -447,7 +473,7 @@ private fun StageDockPanel(
                         val color = when {
                             read && region.flagged -> Warn
                             read -> Accent
-                            else -> Color(0x33FFFFFF)
+                            else -> Color(0x1A000000)
                         }
                         Box(
                             modifier = Modifier
@@ -465,7 +491,7 @@ private fun StageDockPanel(
                     .weight(2f)
                     .height(44.dp)
                     .background(
-                        if (canGenerate) Accent else Color(0xFF1B2836),
+                        if (canGenerate) Accent else Card.Inner,
                         RoundedCornerShape(14.dp),
                     )
                     .clickable(enabled = canGenerate, onClick = onGenerateReport),
@@ -473,7 +499,7 @@ private fun StageDockPanel(
             ) {
                 Text(
                     text = "生成验收报告",
-                    color = if (canGenerate) Color(0xFF04141F) else TextDim,
+                    color = if (canGenerate) Ink.OnAccent else TextDim,
                     fontSize = 15.sp,
                 )
             }
@@ -670,7 +696,7 @@ private fun InspectionBench(
         val density = androidx.compose.ui.platform.LocalDensity.current
         val w = maxWidth.value
         val h = maxHeight.value
-        val scale = min(w / LensSpec.DESIGN_W, h / LensSpec.DESIGN_H)
+        val scale = min(w / LensSpec.DESIGN_W, h / LensSpec.DESIGN_H) * CONTENT_ZOOM
         val originX = (w - LensSpec.DESIGN_W * scale) / 2f
         val originY = (h - LensSpec.DESIGN_H * scale) / 2f
 
@@ -763,7 +789,20 @@ private fun InspectionBench(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text(text = "剖面触读 · 精密商品验货台", color = Color.White, fontSize = 28.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LensMark()
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(text = "LENS VERDICT", color = Ink.Primary, fontSize = 11.sp)
+                            Text(text = "镜头验收台 · v0.6", color = Ink.Tertiary, fontSize = 10.sp)
+                        }
+                    }
+                    Text(
+                        text = "剖面触读 · 精密商品验货台",
+                        color = Ink.Primary,
+                        fontSize = 28.sp,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
                     Text(
                         text = "刮擦镜筒 → 透视剖面 + 触觉编码 → 松手愈合",
                         color = TextDim,
@@ -773,12 +812,23 @@ private fun InspectionBench(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(text = "02 / 验货台", color = Accent, fontSize = 14.sp)
-                    Text(
-                        text = if (readRegions.isEmpty()) "等待触读" else "已读 ${readRegions.size}/5",
-                        color = if (readRegions.any { it.flagged }) Warn else Color.White,
-                        fontSize = 18.sp,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = if (readRegions.isEmpty()) "—" else "${readRegions.size}",
+                            color = when {
+                                readRegions.isEmpty() -> Ink.Tertiary
+                                readRegions.any { it.flagged } -> Warn
+                                else -> Pass
+                            },
+                            fontSize = 54.sp,
+                        )
+                        Text(
+                            text = " / 5",
+                            color = Ink.Tertiary,
+                            fontSize = 20.sp,
+                            modifier = Modifier.padding(bottom = 9.dp),
+                        )
+                    }
                 }
             }
 
@@ -791,7 +841,7 @@ private fun InspectionBench(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 104.dp)
-                        .background(Color(0xD90F1B29), RoundedCornerShape(12.dp))
+                        .background(Color(0xF7FBF7F1), RoundedCornerShape(12.dp))
                         .border(1.dp, tint.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
                         .clickable { locked = if (locked == id) null else id }
                         .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -800,7 +850,7 @@ private fun InspectionBench(
                         Column {
                             Text(
                                 text = "${region.id.displayName}${if (locked == id) " · 已锁定" else ""}",
-                                color = if (region.flagged) Warn else Color.White,
+                                color = if (region.flagged) Warn else Ink.Primary,
                                 fontSize = 15.sp,
                             )
                             Text(
@@ -835,11 +885,40 @@ private fun InspectionBench(
                     .fillMaxWidth()
                     .padding(28.dp),
             ) {
-                Text(
-                    text = "框内拖拽刮擦 · 框外拖拽旋转 / 俯仰 · 点击标注锁定放大",
-                    color = TextDim,
-                    fontSize = 14.sp,
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    model.regions.forEach { region ->
+                        val cov = (coverage[region.id] ?: 0f).coerceIn(0f, 1f)
+                        val read = cov >= READ_THRESHOLD
+                        val tint = when {
+                            read && region.flagged -> Warn
+                            read -> Pass
+                            else -> Ink.Tertiary
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(text = region.id.displayName, color = Ink.Secondary, fontSize = 11.sp)
+                                Text(text = "${(cov * 100).toInt()}%", color = tint, fontSize = 11.sp)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 5.dp)
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .background(Card.Edge, RoundedCornerShape(2.dp)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(cov)
+                                        .fillMaxHeight()
+                                        .background(tint, RoundedCornerShape(2.dp)),
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.padding(top = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -849,7 +928,7 @@ private fun InspectionBench(
                         Spacer(modifier = Modifier.width(10.dp))
                         Box(
                             modifier = Modifier
-                                .background(Color(0xFF16202E), RoundedCornerShape(8.dp))
+                                .background(Card.Inner, RoundedCornerShape(8.dp))
                                 .border(1.dp, Accent.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
                                 .clickable {
                                     hint = description
@@ -871,7 +950,7 @@ private fun InspectionBench(
                                 }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
-                            Text(text = label, color = Color.White, fontSize = 14.sp)
+                            Text(text = label, color = Ink.Primary, fontSize = 14.sp)
                         }
                     }
                 }
@@ -893,70 +972,54 @@ private fun SidePanel(
     subtitle: String,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val outerShape = RoundedCornerShape(26.dp)
+    val innerShape = RoundedCornerShape(17.dp)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xF0182739), Color(0xF00B1421), Color(0xF0050A12)),
-                ),
-                shape,
-            )
-            .border(1.dp, Accent.copy(alpha = 0.26f), shape),
+            .background(Card.Rim, outerShape)
+            .padding(11.dp),
     ) {
-        // 玻璃高光：上缘泛白 + 下缘暗收
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.32f)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0x1FFFFFFF), Color(0x0AFFFFFF), Color.Transparent),
-                    ),
-                ),
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(120.dp)
-                .background(
-                    Brush.verticalGradient(listOf(Color.Transparent, Color(0x33000000))),
-                ),
-        )
-        // 顶部强调光条
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 12.dp)
-                .width(132.dp)
-                .height(2.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, Accent.copy(alpha = 0.85f), Color.Transparent),
-                    ),
-                ),
-        )
-        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(26.dp),
+                .background(
+                    Brush.verticalGradient(listOf(Card.Top, Card.Bottom)),
+                    innerShape,
+                ),
         ) {
-            Text(text = eyebrow, color = Accent, fontSize = 13.sp)
-            Text(
-                text = title,
-                color = Color.White,
-                fontSize = 27.sp,
-                modifier = Modifier.padding(top = 8.dp),
+            // 顶端 1dp 白渐隐线：卡片上沿受光
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, Color(0xB3FFFFFF), Color.Transparent),
+                        ),
+                    ),
             )
-            Text(
-                text = subtitle,
-                color = TextDim,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(top = 6.dp, bottom = 24.dp),
-            )
-            content()
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(26.dp),
+            ) {
+                Text(text = eyebrow, color = Accent, fontSize = 13.sp)
+                Text(
+                    text = title,
+                    color = Ink.Primary,
+                    fontSize = 27.sp,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Text(
+                    text = subtitle,
+                    color = Ink.Secondary,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 24.dp),
+                )
+                content()
+            }
         }
     }
 }
@@ -984,12 +1047,12 @@ private fun ModelLibraryPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        if (selected) Accent.copy(alpha = 0.15f) else Color(0xFF111D2B),
+                        if (selected) Accent.copy(alpha = 0.15f) else Card.InnerHi,
                         shape,
                     )
                     .border(
                         1.dp,
-                        if (selected) Accent.copy(alpha = 0.70f) else Color(0xFF263548),
+                        if (selected) Accent.copy(alpha = 0.70f) else Card.Edge,
                         shape,
                     )
                     .clickable { onSelect(item.key) }
@@ -1002,7 +1065,7 @@ private fun ModelLibraryPanel(
                     ) {
                         Text(
                             text = item.name,
-                            color = if (selected) Accent else Color.White,
+                            color = if (selected) Accent else Ink.Primary,
                             fontSize = 19.sp,
                         )
                         Spacer(modifier = Modifier.weight(1f))
@@ -1028,7 +1091,7 @@ private fun ModelLibraryPanel(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "验货历史", color = Color.White, fontSize = 20.sp)
+            Text(text = "验货历史", color = Ink.Primary, fontSize = 20.sp)
             Spacer(modifier = Modifier.weight(1f))
             Text(text = "${history.size} 条", color = TextDim, fontSize = 13.sp)
         }
@@ -1038,11 +1101,11 @@ private fun ModelLibraryPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0E1825), RoundedCornerShape(12.dp))
+                    .background(Card.Inner, RoundedCornerShape(12.dp))
                     .padding(16.dp),
             ) {
                 Column {
-                    Text(text = "暂无验货记录", color = Color.White, fontSize = 15.sp)
+                    Text(text = "暂无验货记录", color = Ink.Primary, fontSize = 15.sp)
                     Text(
                         text = "生成验收结论后自动归档",
                         color = TextDim,
@@ -1061,12 +1124,12 @@ private fun ModelLibraryPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp)
-                        .background(Color(0xFF0E1825), RoundedCornerShape(10.dp))
+                        .background(Card.Inner, RoundedCornerShape(10.dp))
                         .clickable { expandedKey = if (expanded) null else key }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = records.first().modelName, color = Color.White, fontSize = 15.sp)
+                    Text(text = records.first().modelName, color = Ink.Primary, fontSize = 15.sp)
                     Text(
                         text = " ${records.size} 次",
                         color = Accent,
@@ -1086,14 +1149,14 @@ private fun ModelLibraryPanel(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 6.dp)
-                                .background(Color(0xFF0A1520), RoundedCornerShape(8.dp))
+                                .background(Card.InnerHi, RoundedCornerShape(8.dp))
                                 .clickable { onSelect(record.modelKey) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = recordTime(record),
-                                    color = Color.White,
+                                    color = Ink.Primary,
                                     fontSize = 12.sp,
                                 )
                                 Spacer(modifier = Modifier.weight(1f))
@@ -1144,7 +1207,7 @@ private fun InspectionReportPanel(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0E1A28), RoundedCornerShape(14.dp))
+                        .background(Card.InnerHi, RoundedCornerShape(14.dp))
                         .padding(16.dp),
                 ) {
                     Row(modifier = Modifier.fillMaxWidth()) {
@@ -1162,7 +1225,7 @@ private fun InspectionReportPanel(
                             Text(text = "重点复查", color = TextDim, fontSize = 13.sp)
                             Text(
                                 text = "${flaggedRegions.size} 处",
-                                color = if (flaggedRegions.isEmpty()) Color.White else Warn,
+                                color = if (flaggedRegions.isEmpty()) Ink.Primary else Warn,
                                 fontSize = 24.sp,
                                 modifier = Modifier.padding(top = 7.dp),
                             )
@@ -1197,7 +1260,7 @@ private fun InspectionReportPanel(
                         .padding(vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = region.id.displayName, color = Color.White, fontSize = 13.sp)
+                    Text(text = region.id.displayName, color = Ink.Primary, fontSize = 13.sp)
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = marker,
@@ -1220,15 +1283,15 @@ private fun InspectionReportPanel(
             }
         } else {
             val pass = lastRecord.verdict == Verdict.PASS
-            val titleColor = if (pass) Color(0xFFEAF7F0) else verdictColor(lastRecord.verdict)
-            val bodyColor = if (pass) Color(0xFFD7EBE0) else Color.White
+            val titleColor = if (pass) Brand.Pass else verdictColor(lastRecord.verdict)
+            val bodyColor = if (pass) Pass else Ink.Primary
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (pass) Pass else Color(0xFF111E2D), RoundedCornerShape(12.dp))
+                    .background(if (pass) Color(0xFFE7F0EA) else Card.Inner, RoundedCornerShape(12.dp))
                     .border(
                         1.dp,
-                        if (pass) Color(0xFF4FA57C) else verdictColor(lastRecord.verdict).copy(alpha = 0.45f),
+                        if (pass) Brand.Pass.copy(alpha = 0.35f) else verdictColor(lastRecord.verdict).copy(alpha = 0.45f),
                         RoundedCornerShape(12.dp),
                     )
                     .padding(14.dp),
@@ -1243,7 +1306,7 @@ private fun InspectionReportPanel(
                         Spacer(modifier = Modifier.weight(1f))
                         Text(
                             text = "已检 ${lastRecord.readCount}/${lastRecord.totalRegions}",
-                            color = if (pass) Color(0xFFB9D9C8) else TextDim,
+                            color = if (pass) Ink.Secondary else TextDim,
                             fontSize = 11.sp,
                         )
                     }
@@ -1275,7 +1338,7 @@ private fun InspectionReportPanel(
                                 },
                                 color = when {
                                     finding.flagged -> Warn
-                                    finding.read -> if (pass) Color(0xFFB9D9C8) else Accent
+                                    finding.read -> if (pass) Brand.Pass else Accent
                                     else -> TextDim
                                 },
                                 fontSize = 11.sp,
@@ -1293,7 +1356,7 @@ private fun InspectionReportPanel(
                         }
                         Text(
                             text = compare,
-                            color = if (pass) Color(0xFFB9D9C8) else TextDim,
+                            color = if (pass) Ink.Secondary else TextDim,
                             fontSize = 10.sp,
                             modifier = Modifier.padding(top = 8.dp),
                         )
@@ -1316,7 +1379,7 @@ private fun InspectionReportPanel(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(4.dp)
-                                        .background(Color(0x33FFFFFF), RoundedCornerShape(2.dp)),
+                                        .background(Color(0x1A000000), RoundedCornerShape(2.dp)),
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -1330,7 +1393,7 @@ private fun InspectionReportPanel(
                                 }
                                 Text(
                                     text = "$label $value%",
-                                    color = if (pass) Color(0xFFB9D9C8) else TextDim,
+                                    color = if (pass) Ink.Secondary else TextDim,
                                     fontSize = 10.sp,
                                     modifier = Modifier.padding(top = 3.dp),
                                 )
@@ -1339,7 +1402,7 @@ private fun InspectionReportPanel(
                     }
                     Text(
                         text = "听感映射（刻意可听化 ×4）：卡口 360 · 镜片 1.28k · 光圈 1.04k · 马达 800 · 防抖 600 Hz",
-                        color = if (pass) Color(0xFFB9D9C8) else TextDim,
+                        color = if (pass) Ink.Secondary else TextDim,
                         fontSize = 9.sp,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -1356,7 +1419,7 @@ private fun InspectionReportPanel(
                 modifier = Modifier
                     .weight(1f)
                     .background(
-                        if (lastRecord == null) Color(0xFF182230) else Color(0xFF16232F),
+                        if (lastRecord == null) Card.Inner else Card.InnerHi,
                         RoundedCornerShape(12.dp),
                     )
                     .border(
@@ -1378,7 +1441,7 @@ private fun InspectionReportPanel(
                 modifier = Modifier
                     .weight(1f)
                     .background(
-                        if (readRegions.isEmpty()) Color(0xFF182230) else Accent.copy(alpha = 0.20f),
+                        if (readRegions.isEmpty()) Card.Inner else Accent.copy(alpha = 0.20f),
                         RoundedCornerShape(12.dp),
                     )
                     .border(
@@ -1427,7 +1490,7 @@ private fun DrawScope.drawScene(
     // 多层投影：宽柔光 + 中景 + 贴地暗核，制造悬浮体积
     drawOval(
         brush = Brush.radialGradient(
-            colors = listOf(Color(0x59000000), Color(0x22000000), Color.Transparent),
+            colors = listOf(Color(0x24000000), Color(0x1C000000), Color.Transparent),
             center = Offset(X((model.left + model.right) / 2f), Y(model.bottom + 26f)),
             radius = L(model.right - model.left) * 0.60f,
         ),
@@ -1435,12 +1498,12 @@ private fun DrawScope.drawScene(
         size = Size(L(model.right - model.left + 260f), L(104f)),
     )
     drawOval(
-        color = Color(0x44000000),
+        color = Color(0x1C000000),
         topLeft = Offset(X(model.left - 60f), Y(model.bottom - 8f)),
         size = Size(L(model.right - model.left + 120f), L(52f)),
     )
     drawOval(
-        color = Color(0x66000000),
+        color = Color(0x30000000),
         topLeft = Offset(X(model.left - 10f), Y(model.bottom - 4f)),
         size = Size(L(model.right - model.left + 20f), L(26f)),
     )
@@ -1818,100 +1881,47 @@ private fun DrawScope.drawScene(
 private fun DrawScope.drawHoloWorkshop(pulseLevel: Float) {
     val w = size.width
     val h = size.height
-    val accent = Color(0xFF56D6FF)
 
-    drawRect(Brush.verticalGradient(listOf(Color(0xFF0A1420), Color(0xFF050A12), Color(0xFF02040A))))
+    // 暖白渐变底：远 → 中 → 近
+    drawRect(
+        Brush.verticalGradient(listOf(StageBg.Far, StageBg.Mid, StageBg.Near)),
+    )
 
-    // 中心投影辉光
+    // 中心偏上暖顶光
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
-            center = Offset(w * 0.5f, h * 0.46f),
-            radius = size.maxDimension * 0.5f,
+            colors = listOf(Color(0x14FFE9C8), Color.Transparent),
+            center = Offset(w * 0.5f, h * 0.34f),
+            radius = size.maxDimension * 0.55f,
         ),
-        radius = size.maxDimension * 0.5f,
-        center = Offset(w * 0.5f, h * 0.46f),
+        radius = size.maxDimension * 0.55f,
+        center = Offset(w * 0.5f, h * 0.34f),
     )
 
-    // 全息地面透视网格
-    val horizon = h * 0.64f
-    for (i in 0..24) {
-        val t = i / 24f
-        val y = horizon + (h - horizon) * t * t
-        drawLine(accent.copy(alpha = 0.10f + 0.08f * t), Offset(0f, y), Offset(w, y), 1f)
-    }
-    for (i in -12..12) {
-        val xBottom = w * 0.5f + i * w * 0.09f
+    // 台面线：全屏唯一一条实体横线
+    val deckY = h * 0.735f
+    drawLine(
+        Ink.Tertiary.copy(alpha = 0.10f),
+        Offset(w * 0.06f, deckY),
+        Offset(w * 0.94f, deckY),
+        2f,
+    )
+
+    // 24 条刻度，alpha ≤6%
+    for (i in 0..23) {
+        val x = w * 0.08f + i * (w * 0.84f / 23f)
+        val tall = i % 4 == 0
+        val top = deckY + h * 0.012f
         drawLine(
-            accent.copy(alpha = 0.12f),
-            Offset(xBottom, h),
-            Offset(w * 0.5f + i * w * 0.012f, horizon),
-            1f,
-        )
-    }
-    drawLine(accent.copy(alpha = 0.38f), Offset(w * 0.06f, horizon), Offset(w * 0.94f, horizon), 2f)
-
-    // 展台投影光环
-    val ringCenter = Offset(w * 0.5f, h * 0.5f)
-    for (k in 0..3) {
-        val rw = w * (0.32f + k * 0.075f)
-        val rh = rw * 0.12f
-        drawOval(
-            color = accent.copy(alpha = 0.20f - k * 0.035f),
-            topLeft = Offset(ringCenter.x - rw, ringCenter.y + h * 0.06f - rh),
-            size = Size(rw * 2f, rh * 2f),
-            style = Stroke(width = 1.4f),
-        )
-    }
-
-    // HUD 四角
-    val m = w * 0.02f
-    val len = w * 0.045f
-    listOf(
-        Triple(Offset(m, m), 1f, 1f),
-        Triple(Offset(w - m, m), -1f, 1f),
-        Triple(Offset(m, h - m), 1f, -1f),
-        Triple(Offset(w - m, h - m), -1f, -1f),
-    ).forEach { (p, sx, sy) ->
-        drawLine(accent.copy(alpha = 0.65f), p, Offset(p.x + len * sx, p.y), 2f)
-        drawLine(accent.copy(alpha = 0.65f), p, Offset(p.x, p.y + len * sy), 2f)
-    }
-
-    // 顶部刻度尺
-    for (i in 0..40) {
-        val x = w * 0.08f + i * (w * 0.84f / 40f)
-        val tall = i % 5 == 0
-        drawLine(
-            accent.copy(alpha = if (tall) 0.45f else 0.22f),
-            Offset(x, m),
-            Offset(x, m + if (tall) h * 0.018f else h * 0.010f),
+            Ink.Tertiary.copy(alpha = if (tall) 0.06f else 0.035f),
+            Offset(x, top),
+            Offset(x, top + if (tall) h * 0.020f else h * 0.011f),
             1f,
         )
     }
 
-    // 扫描光带保持静止，不再产生局部明暗跳变
-    val sweepY = h * 0.50f
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(Color.Transparent, accent.copy(alpha = 0.10f), Color.Transparent),
-            startY = sweepY - h * 0.05f,
-            endY = sweepY + h * 0.05f,
-        ),
-        topLeft = Offset(0f, sweepY - h * 0.05f),
-        size = Size(w, h * 0.10f),
-    )
-
-    // 暗角
-    drawRect(
-        Brush.radialGradient(
-            colors = listOf(Color.Transparent, Color(0xB0000000)),
-            center = Offset(w * 0.5f, h * 0.5f),
-            radius = size.maxDimension * 0.64f,
-        )
-    )
-
-    // 整个背景仅增加 1.5%~4.0% 的冷色提亮，变化幅度 2.5%
-    drawRect(color = accent.copy(alpha = 0.015f + 0.025f * pulseLevel))
+    // 暖光呼吸：5% ~ 11%，只做整体提亮，不产生局部跳变
+    drawRect(color = Color(0xFFFFE9C8).copy(alpha = 0.05f + 0.06f * pulseLevel))
 }
 
 /** 单个对象音源 + 实时 PCM 合成，避免为每次拖动重复创建播放器。 */
