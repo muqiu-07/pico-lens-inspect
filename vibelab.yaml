@@ -1,0 +1,65 @@
+# PICO Vibe Lab release configuration
+# 由 `pico-release-cli-cn init` 生成，字段按官方校验规则填写。
+# 校验命令：pico-cli tool exec pico-release-cli-cn -- add
+
+app:
+  # 由 `add` 自动回填（绑定到已有应用时）
+  # name: max 50
+  name: "镜头验收台 · LENS VERDICT"
+  # slogan: max 80
+  slogan: "刮开镜身看剖面，把二手镜头的磨损验成可导出、可追溯的证据"
+  # description: max 1000，按官方要求以参赛标记开头
+  description: >-
+    [PICO Space Program 参赛作品] 二手镜头交易里，“几成新”几乎全靠卖家口述：磨损看不见、拆修史查不到、上一手验过什么也没留下痕迹。镜头验收台把这件验货动作搬进空间——手指或手柄射线刮过镜身，表面让开、剖面发光，五个分区（卡口螺纹 / 镜片组 / 光圈叶片 / 对焦马达 / 防抖组件）依次显露出各自的磨损值、公差与拆修标记；触觉与空间音频在同一拍点上编码这段磨损，松手后痕迹愈合，只留下一条可导出、可追溯的证据。每次验收生成 schema v2 记录，自动与上一次对比并给出复检建议；右栏「验收助手」支持追问“这台能不能过 / 最该复检哪一处 / 再拍 5k 次会怎样”，答案由本地规则实时推导，不联网、不上传任何数据。四块空间面板弧形排布，可按住拖拽、双击复位，不会拖出视野。
+  # 恰好 1 个预设标签
+  tags:
+    - vibelab_server_vibe_app_tag_utility
+  # game | application
+  category: "application"
+  # 1024x1024，<= 4MB
+  icon: "docs/store/icon-1024.png"
+  # 2560x1440，<= 5MB
+  landscape: "docs/store/landscape-2560x1440.jpg"
+  # 1-7 张，2560x1440，每张 <= 5MB
+  detail_images:
+    - "docs/store/detail-1.jpg"
+    - "docs/store/detail-2.jpg"
+    - "docs/store/detail-3.jpg"
+    - "docs/store/detail-4.jpg"
+    - "docs/store/detail-5.jpg"
+  # 0-3 条，mp4 <= 500MB + 封面 2560x1440
+  videos:
+    - file: "docs/demo.mp4"
+      cover: "docs/store/video-cover-2560x1440.jpg"
+
+version:
+  # max 50
+  name: "1.0.0"
+  # max 1000
+  notes: >-
+    首个提交版本：剖面触读（刮擦揭示五个分区）、三感同拍（触觉 / 空间音频 / 视觉同一拍点）、
+    证据链（schema v2 记录、历史落盘、复检对比、txt/json 导出）、验收助手（本地规则三问三答）。
+    四块空间面板可按住拖拽、双击复位，横向钳制经实测反推；新增「位姿演示」，无人操作也能
+    完整展示拖动 → 撞界 → 复位，首启自动演示以一份报告收尾。
+  # 可选，max 155 bytes
+  contact_email: "muqiu-07@users.noreply.github.com"
+  # 可选，给审核同学看的说明，max 1000
+  review_notes: >-
+    本项目在无 VR 硬件的条件下用 PICO 模拟器（Pico_Emulator_6_2 / SDK 6.2.8）完成开发与验证：
+    逻辑层 32 例单元测试全绿；交互与渲染通过方形视口截图与无障碍节点驱动逐步验证；
+    时序用 logcat 统计（节拍间隔 σ=1.04ms，帧时间 p50=16.67ms / p95=33.33ms）。
+    触觉强度、空间音频左右定位与手柄射线拖拽仅验证到代码路径与日志层，未做真人听测/触测，
+    已在仓库 README「已知限制」中如实声明。演示录屏为模拟器实拍，未做后期合成。
+
+build:
+  repo_url: "https://github.com/muqiu-07/pico-lens-inspect"
+  repo_visibility: "public"
+  # 省略则使用本地 git HEAD
+  # commit_sha: ""
+  tech_stack: "android_spatial"
+  ai_tool: "custom"
+  ai_model: "DeepSeek-V4.1-Flash"
+  features:
+    - mixed_reality
+    - controller_support
+  teammates: []
