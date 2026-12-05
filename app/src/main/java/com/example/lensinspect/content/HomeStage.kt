@@ -401,6 +401,8 @@ fun HomeStage() {
      *    这是纯自动化下唯一能拿到拖动证据的路径。
      */
     var poseDemoRunning by remember { mutableStateOf(false) }
+    // 本次会话里已经自动出过报告的机型，避免同一次运行里反复写历史
+    val autoReported = remember { mutableSetOf<String>() }
 
     suspend fun glideTo(id: String, target: PanelPose, frames: Int) {
         val start = panelPoses[id] ?: return
@@ -502,7 +504,12 @@ fun HomeStage() {
                         model = model,
                         coverage = coverage,
                         audio = scrapeAudio,
-                        onAutoDemoEnd = ::runPoseDemo,
+                        onAutoDemoEnd = {
+                            // 首启自动演示的收尾：本次会话里该机型还没出过报告，就顺带出一份，
+                            // 让「刮完 → 出报告 → 进历史」这条主线在无人操作时也完整走一遍。
+                            if (autoReported.add(model.key)) generateReport()
+                            runPoseDemo()
+                        },
                     )
                 }
             }

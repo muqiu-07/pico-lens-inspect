@@ -1,7 +1,7 @@
 # AI 镜头验收台 — 可执行指令文档（作品状态总览）
 
 > 适用对象：workbuddy / 接手执行方。本文档为项目唯一可信状态源 `HANDOFF.md` 与执行计划 `TRAE-EXEC-PLAN.md` 的执行化压缩版，可直接据此推进，无需额外沟通。
-> 生成日期：2026-12-01　|　提交死线：2026-12-19 09:00（剩余约 18 天）
+> 生成日期：2026-12-01　|　**最后更新：2026-12-05**　|　提交死线：2026-12-19 09:00（剩余 14 天）
 
 ---
 
@@ -24,13 +24,17 @@
 | 启动模拟器（后台） | `powershell -ExecutionPolicy Bypass -File .\tools\run-emulator.ps1` |
 | 构建 + 单测 | `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --offline` |
 | 方形截图 | `adb -s emulator-5554 shell screencap -p /sdcard/x.png` → `adb pull` |
-| 当前 git HEAD | `64dbdc0 P3: 面板位姿状态化 + 拖拽条 + 双击复位 + dock`（工作区干净） |
+| 当前 git HEAD | 见 `git log --oneline -1`（2026-12-05 已推进到 P6 收尾批次，工作区干净） |
 | 物理屏幕 | 1707×1067（逻辑），窗口存在 DPI 漂移，坐标需每次重新标定 |
 
-### 当前全局进度
-- 已提交：P0（基线+逆变换修复）、P1（证据链）、P2（三感同拍）、P3 代码（位姿/dock/复位）。共 5 个 commit。
-- 未提交：P3 三张交互截图（gitignore，不入仓）；P4 / P5 / P6 全部未开工。
-- 未完成代码量：P3 截图补全 + P4/P5/P6，约占总工作量 35–40%。
+### 当前全局进度（2026-12-05 更新）
+- **P0–P5 代码全部完成并提交**：P0 基线、P1 证据链、P2 三感同拍、P3 位姿/dock/位姿演示、P4 浅色卡纸视觉重构 + 验收助手、P5 性能埋点与动效曲线。
+- **P3 三张交互截图已补齐**：`shots/p3-drag.png` / `p3-clamp.png` / `p3-reset.png`（md5 互异，2160×2158）。手段是应用内「位姿演示」，因为 `adb` 注入触摸进不了 Spatial 3D 面板。
+- **单测 32 例全绿**（`gradlew :app:testDebugUnitTest`）。
+- **性能实测**：`p50=16.67ms p95=33.33ms n=900`。
+- **P6 进行中**：README 已重写为参赛交付级；录屏 `shots/demo-final.mp4`；封面 `shots/hero.png`；遗留 `box.usdz` 已删除（APK 34.4MB）。
+- **剩余**：真机验证（触觉/音频/手柄拖拽）、可选第二套模板、最终提交。
+- **完成度自评**：代码与文档层面约 **88–90%**；扣分项集中在「无真机 → 触觉与空间音频只能验到代码路径」。
 
 ---
 
