@@ -45,3 +45,4 @@ submit/
 
 # 公开交付用的证据文件放行（.mp4 全局忽略，这里单独放开）
 !docs/demo.mp4
+.vibelab/
