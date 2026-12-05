@@ -394,6 +394,57 @@ fun HomeStage() {
         applyPose(id, pose)
     }
 
+    /**
+     * 位姿演示：以右栏为样本走一遍「跟着手走 → 撞到钳制边界 → 平滑归位」。
+     * 存在的意义有两个：① 评委/录屏无需摸手柄也能看到拖动是活的；
+     * ② 模拟器里 adb 注入的触摸进不了 Spatial 面板（见 HANDOFF §6），
+     *    这是纯自动化下唯一能拿到拖动证据的路径。
+     */
+    var poseDemoRunning by remember { mutableStateOf(false) }
+
+    suspend fun glideTo(id: String, target: PanelPose, frames: Int) {
+        val start = panelPoses[id] ?: return
+        for (i in 1..frames) {
+            val t = i.toFloat() / frames
+            val p = PanelPose(
+                x = start.x + (target.x - start.x) * t,
+                y = start.y + (target.y - start.y) * t,
+                z = start.z + (target.z - start.z) * t,
+                yaw = start.yaw + (target.yaw - start.yaw) * t,
+            )
+            panelPoses[id] = p
+            applyPose(id, p)
+            delay(16)
+        }
+    }
+
+    fun runPoseDemo() {
+        if (poseDemoRunning) return
+        poseDemoRunning = true
+        scope.launch {
+            val id = "inspection_report"
+            resetPanel(id)
+            delay(400)
+            // 阶段 1：跟手拖动（右下方向），面板随手指平移
+            repeat(56) {
+                nudgePanel(id, 2f, 5f)
+                delay(16)
+            }
+            // 阶段 2：继续向下拖，y 撞到 1.08 后被钳制，面板不再跟随。
+            // 选竖直方向是因为横向视场只有 ±35°，右栏再往外就贴边，竖直方向有 0.30m 余量。
+            repeat(60) {
+                nudgePanel(id, 0f, 8f)
+                delay(16)
+            }
+            delay(2000)
+            // 阶段 3：双击等价动作 —— 平滑回到默认位姿
+            glideTo(id, DefaultPanelPoses.getValue(id), 26)
+            delay(200)
+            listOf("model_library", "inspection_bench", "stage_dock").forEach { resetPanel(it) }
+            poseDemoRunning = false
+        }
+    }
+
     // 在组合期读一次快照，保证拖拽改状态后 SpatialView 能拿到最新位姿
     val poses = panelPoses.toMap()
 
@@ -447,7 +498,12 @@ fun HomeStage() {
                     onDrag = { dx, dy -> nudgePanel("inspection_bench", dx, dy) },
                     onReset = { resetPanel("inspection_bench") },
                 ) {
-                    InspectionBench(model = model, coverage = coverage, audio = scrapeAudio)
+                    InspectionBench(
+                        model = model,
+                        coverage = coverage,
+                        audio = scrapeAudio,
+                        onAutoDemoEnd = ::runPoseDemo,
+                    )
                 }
             }
             AttachmentPanel(id = "inspection_report", size = IntSize(680, 1650)) {
@@ -473,6 +529,8 @@ fun HomeStage() {
                     StageDockPanel(
                         model = model,
                         coverage = coverage,
+                        poseDemoRunning = poseDemoRunning,
+                        onPoseDemo = ::runPoseDemo,
                         onGenerateReport = ::generateReport,
                     )
                 }
@@ -485,6 +543,8 @@ fun HomeStage() {
 private fun StageDockPanel(
     model: LensModel,
     coverage: Map<RegionId, Float>,
+    poseDemoRunning: Boolean,
+    onPoseDemo: () -> Unit,
     onGenerateReport: () -> Unit,
 ) {
     val readCount = model.regions.count { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
@@ -554,23 +614,44 @@ private fun StageDockPanel(
                 }
             }
 
-            // 右：主 CTA
-            Box(
-                modifier = Modifier
-                    .weight(2f)
-                    .height(44.dp)
-                    .background(
-                        if (canGenerate) Accent else Card.Inner,
-                        RoundedCornerShape(14.dp),
-                    )
-                    .clickable(enabled = canGenerate, onClick = onGenerateReport),
-                contentAlignment = Alignment.Center,
+            // 右：位姿演示 + 主 CTA
+            Row(
+                modifier = Modifier.weight(2f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "生成验收报告",
-                    color = if (canGenerate) Ink.OnAccent else TextDim,
-                    fontSize = 15.sp,
-                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .background(Card.InnerHi, RoundedCornerShape(14.dp))
+                        .border(1.dp, Card.Edge, RoundedCornerShape(14.dp))
+                        .clickable(enabled = !poseDemoRunning, onClick = onPoseDemo),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (poseDemoRunning) "演示中…" else "位姿演示",
+                        color = if (poseDemoRunning) TextDim else Ink.Primary,
+                        fontSize = 14.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1.5f)
+                        .height(44.dp)
+                        .background(
+                            if (canGenerate) Accent else Card.Inner,
+                            RoundedCornerShape(14.dp),
+                        )
+                        .clickable(enabled = canGenerate, onClick = onGenerateReport),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "生成验收报告",
+                        color = if (canGenerate) Ink.OnAccent else TextDim,
+                        fontSize = 15.sp,
+                    )
+                }
             }
         }
     }
@@ -581,6 +662,7 @@ private fun InspectionBench(
     model: LensModel,
     coverage: MutableMap<RegionId, Float>,
     audio: SpatialScrapeAudio,
+    onAutoDemoEnd: () -> Unit = {},
 ) {
     val haptic = LocalHandControllerHaptic.current
     val scope = rememberCoroutineScope()
@@ -721,6 +803,8 @@ private fun InspectionBench(
             }
             delay(10000)
             finishScrape()
+            // 刮擦演示收尾后接一段位姿演示：录屏无人操作也能展示「面板可拖动 + 撞界钳制 + 平滑复位」
+            onAutoDemoEnd()
         }
     }
 

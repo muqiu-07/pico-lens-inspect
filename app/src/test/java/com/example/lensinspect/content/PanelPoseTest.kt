@@ -37,18 +37,27 @@ class PanelPoseTest {
     fun `拖出边界会被钳制`() {
         val pose = PanelPose(0f, 1.35f, -1.18f, 0f)
         val moved = pose.movedBy(100_000f, 100_000f)
-        assertEquals(1.05f, moved.x, 0.0001f)
-        assertEquals(1.05f, moved.y, 0.0001f)
+        assertEquals(0.70f, moved.x, 0.0001f)
+        assertEquals(1.08f, moved.y, 0.0001f)
         // yaw=0 时水平拖动不改变深度
         assertEquals(-1.18f, moved.z, 0.0001f)
     }
 
     @Test
+    fun `带 yaw 的面板拖到边界后深度也被钳制`() {
+        // yaw=-24° 时向右拖，z 会往观察者方向增；必须被独立钳制，否则面板越拖越近
+        val pose = DefaultPanelPoses.getValue("inspection_report")
+        val moved = pose.movedBy(100_000f, 0f)
+        assertEquals(0.70f, moved.x, 0.0001f)
+        assertEquals(-1.02f, moved.z, 0.0001f)
+    }
+
+    @Test
     fun `四个默认位姿都在钳制范围内`() {
         DefaultPanelPoses.values.forEach { pose ->
-            assertTrue(abs(pose.x) <= 1.05f)
-            assertTrue(pose.y in 1.05f..1.75f)
-            assertTrue(pose.z in -1.45f..-0.95f)
+            assertTrue(abs(pose.x) <= 0.70f)
+            assertTrue(pose.y in 1.08f..1.72f)
+            assertTrue(pose.z in -1.52f..-1.02f)
         }
         assertEquals(4, DefaultPanelPoses.size)
     }
