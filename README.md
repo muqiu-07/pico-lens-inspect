@@ -1,5 +1,8 @@
 # 镜头验收台 · LENS VERDICT
 
+[![build](https://github.com/muqiu-07/pico-lens-inspect/actions/workflows/build.yml/badge.svg)](https://github.com/muqiu-07/pico-lens-inspect/actions/workflows/build.yml)
+![version](https://img.shields.io/badge/version-1.0.0-9E1B32)
+
 > PICO Space Program 2026 参赛作品 · 赛道「最佳 PICO Spatial 空间应用」
 > 基于 PICO Spatial SDK 6.2.8 的原生空间应用（Android / Kotlin / Jetpack Compose）
 
