@@ -128,6 +128,10 @@ private fun changeText(record: InspectionRecordV2): String = when {
 private fun recordTime(record: InspectionRecordV2): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(record.timestamp))
 
+/** pico 的 Text 不做自动换行，长句按字数手动折行（14sp 下 16 字约 224dp，小于可用宽度）。 */
+private fun foldLines(text: String, perLine: Int = 16): String =
+    if (text.length <= perLine) text else text.chunked(perLine).joinToString("\n")
+
 /**
  * 磨损特写圆（P4-C）：程序化纹理，不使用任何图片资源。
  * 划痕条数随磨损增加（3~5 条），霉斑以 region.id 为种子，保证同一分区每次渲染一致。
@@ -444,7 +448,7 @@ fun HomeStage() {
                     onDrag = { dx, dy -> nudgePanel("inspection_report", dx, dy) },
                     onReset = { resetPanel("inspection_report") },
                 ) {
-                    InspectionReportPanel(
+                    RightPanelHost(
                         model = model,
                         coverage = coverage,
                         lastRecord = lastRecord,
@@ -1249,6 +1253,166 @@ private fun ModelLibraryPanel(
         }
     }
 
+/** 右栏宿主：在「验收报告」与「验收助手」之间切换。 */
+@Composable
+private fun RightPanelHost(
+    model: LensModel,
+    coverage: Map<RegionId, Float>,
+    lastRecord: InspectionRecordV2?,
+    history: List<InspectionRecordV2>,
+    onGenerateReport: () -> Unit,
+    onExport: (InspectionRecordV2) -> Unit,
+) {
+    var assistant by remember(model.key) { mutableStateOf(false) }
+    if (assistant) {
+        AssistantPanel(model = model, coverage = coverage, onBack = { assistant = false })
+    } else {
+        InspectionReportPanel(
+            model = model,
+            coverage = coverage,
+            lastRecord = lastRecord,
+            history = history,
+            onGenerateReport = onGenerateReport,
+            onExport = onExport,
+            onOpenAssistant = { assistant = true },
+        )
+    }
+}
+
+/**
+ * 验收助手：完全本地规则推理，不联网、不新增依赖。
+ * 三类追问覆盖「能不能过 / 该复检哪一处 / 后续磨损」——与右栏数据同源，答案随刮擦实时变化。
+ */
+@Composable
+private fun AssistantPanel(
+    model: LensModel,
+    coverage: Map<RegionId, Float>,
+    onBack: () -> Unit,
+) {
+    val read = model.regions.filter { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
+    val flagged = read.filter { it.flagged }
+    var picked by remember(model.key) { mutableStateOf(0) }
+
+    val questions = listOf("这台能不能过？", "最该复检哪一处？", "再拍 5k 次会怎样？")
+    val answers = listOf(
+        when {
+            read.isEmpty() -> "还没开始读。刮开任意一个分区，我就能给出判断。"
+            read.size < model.regions.size -> {
+                val missing = model.regions.filter { r -> read.none { it.id == r.id } }
+                "现在还不能下结论：${missing.size} 个分区没读（${missing.joinToString("、") { it.id.displayName }}）。" +
+                    if (flagged.isEmpty()) {
+                        "已读的 ${read.size} 项都在公差内。"
+                    } else {
+                        "已读的 ${read.size} 项里有 ${flagged.size} 处超阈值：${flagged.joinToString("、") { "${it.id.displayName} ${it.wear}%" }}。"
+                    }
+            }
+            flagged.isEmpty() -> {
+                val t = read.maxBy { it.wear }
+                "可以放行。五项全部在公差内，最接近上限的是 ${t.id.displayName}（磨损 ${t.wear}%）。建议归档为「初检通过」。"
+            }
+            else -> {
+                val w = flagged.maxBy { it.wear }
+                "不建议直接放行。${flagged.size} 处超阈值：${flagged.joinToString("、") { "${it.id.displayName} ${it.wear}%" }}；" +
+                    "其中 ${w.id.displayName} 最严重（磨损 ${w.wear}%${if (w.repaired) "，且有拆修史" else ""}）。"
+            }
+        },
+        run {
+            val t = flagged.maxByOrNull { it.wear } ?: read.maxByOrNull { it.wear }
+            if (t == null) {
+                "先刮开至少一个分区。"
+            } else {
+                "${t.id.displayName}：磨损 ${t.wear}%，${if (t.repaired) "有拆修史" else "无拆修史"}，${t.toleranceText}。" +
+                    if (t.flagged) "已超 65% 阈值，建议优先复检。" else "当前未超阈值，但已是本机最高，属重点关注项。"
+            }
+        },
+        run {
+            val t = read.maxByOrNull { it.wear }
+            if (t == null) {
+                "先刮开至少一个分区。"
+            } else {
+                val w5 = projectWear(t.wear, 5000)
+                val w20 = projectWear(t.wear, 20000)
+                "${t.id.displayName} 是磨损最高、增长最快的位置：现在 ${t.wear}%，再拍 5k 次约 ${w5}%，20k 次约 ${w20}%。" +
+                    if (w5 >= 65) "5k 次后就会进入复查区，建议在那之前安排拆检。" else "短期内仍在公差内，可按正常周期送检。"
+            }
+        },
+    )
+
+    SidePanel(
+        eyebrow = "03 / AI ASSISTANT",
+        title = "验收助手",
+        subtitle = "本地规则推理 · 不联网 · 数据不出设备",
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 14.dp)
+                .clickable { onBack() },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "‹", color = Ink.Secondary, fontSize = 18.sp)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(text = "回到验收报告", color = Ink.Secondary, fontSize = 12.sp)
+        }
+
+        questions.forEachIndexed { i, q ->
+            val active = i == picked
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .background(
+                        if (active) Brand.Accent.copy(alpha = 0.10f) else Card.Inner,
+                        RoundedCornerShape(10.dp),
+                    )
+                    .clickable { picked = i }
+                    .padding(horizontal = 13.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = q,
+                    color = if (active) Brand.Accent else Ink.Primary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (active) "●" else "○",
+                    color = if (active) Brand.Accent else Ink.Tertiary,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Card.InnerHi, RoundedCornerShape(14.dp))
+                .padding(16.dp),
+        ) {
+            Column {
+                Text(text = questions[picked], color = Ink.Secondary, fontSize = 11.sp)
+                Text(
+                    text = foldLines(answers[picked]),
+                    color = Ink.Primary,
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .padding(top = 9.dp)
+                        .fillMaxWidth(),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = foldLines("结论来自当前机型的磨损参数与已读分区，不构成正式质检判定。", 22),
+            color = Ink.Tertiary,
+            fontSize = 10.sp,
+        )
+    }
+}
+
 @Composable
 private fun InspectionReportPanel(
     model: LensModel,
@@ -1257,6 +1421,7 @@ private fun InspectionReportPanel(
     history: List<InspectionRecordV2>,
     onGenerateReport: () -> Unit,
     onExport: (InspectionRecordV2) -> Unit,
+    onOpenAssistant: () -> Unit,
 ) {
     val readRegions = model.regions.filter { (coverage[it.id] ?: 0f) >= READ_THRESHOLD }
     val flaggedRegions = readRegions.filter { it.flagged }
@@ -1269,6 +1434,21 @@ private fun InspectionReportPanel(
         title = model.name,
         subtitle = model.spec,
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 14.dp)
+                .background(Card.Inner, RoundedCornerShape(12.dp))
+                .clickable { onOpenAssistant() }
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "验收助手", color = Ink.Primary, fontSize = 13.sp)
+                Text(text = "问它这台能不能过、该复检哪一处", color = Ink.Secondary, fontSize = 10.sp)
+            }
+            Text(text = "›", color = Ink.Tertiary, fontSize = 16.sp)
+        }
         Column(modifier = Modifier.fillMaxWidth()) {
             if (lastRecord == null) {
                 Box(
@@ -1392,7 +1572,7 @@ private fun InspectionReportPanel(
                         )
                     }
                     Text(
-                        text = lastRecord.conclusionText,
+                        text = foldLines(lastRecord.conclusionText, 18),
                         color = bodyColor,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 5.dp),
