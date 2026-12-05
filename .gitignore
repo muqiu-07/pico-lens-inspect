@@ -39,3 +39,6 @@ google-services.json
 # 本地验收截图与录屏（体积大，不进仓库）
 shots/
 *.mp4
+
+# 提交物打包目录（含 apk / mp4，随手生成，不进仓库）
+submit/
