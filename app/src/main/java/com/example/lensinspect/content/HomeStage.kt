@@ -128,6 +128,64 @@ private fun changeText(record: InspectionRecordV2): String = when {
 private fun recordTime(record: InspectionRecordV2): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(record.timestamp))
 
+/**
+ * 磨损特写圆（P4-C）：程序化纹理，不使用任何图片资源。
+ * 划痕条数随磨损增加（3~5 条），霉斑以 region.id 为种子，保证同一分区每次渲染一致。
+ */
+@Composable
+private fun WearMacro(region: LensRegion, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val d = size.minDimension
+        val r = d / 2f
+        val circle = Path().apply { addOval(Rect(0f, 0f, d, d)) }
+        clipPath(circle) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF5A5044), Color(0xFF2A241E)),
+                    center = Offset(r, r * 0.75f),
+                    radius = r,
+                ),
+                radius = r,
+                center = Offset(r, r),
+            )
+            // 霉斑 / 油污：12 个随机小圆，同分区稳定
+            val rnd = Random(region.id.hashCode())
+            repeat(12) {
+                val cx = rnd.nextFloat() * d
+                val cy = rnd.nextFloat() * d
+                val rr = d * (0.02f + rnd.nextFloat() * 0.05f)
+                drawCircle(
+                    color = Color(0xFFD8C6A6).copy(alpha = 0.08f + rnd.nextFloat() * 0.14f),
+                    radius = rr,
+                    center = Offset(cx, cy),
+                )
+            }
+            // 划痕：条数由磨损决定
+            val count = (3 + region.wear / 35).coerceIn(3, 5)
+            val denom = (count - 1).coerceAtLeast(1)
+            repeat(count) { i ->
+                val y0 = d * (0.22f + 0.56f * i / denom)
+                val dir = if (i % 2 == 0) 1f else -1f
+                val scratch = Path().apply {
+                    moveTo(d * 0.06f, y0)
+                    quadraticBezierTo(d * 0.42f, y0 + d * 0.10f * dir, d * 0.94f, y0 + d * 0.05f * dir)
+                }
+                drawPath(
+                    path = scratch,
+                    color = Color(0xFFF2ECE1).copy(alpha = 0.55f),
+                    style = Stroke(width = d * 0.014f + i * d * 0.004f),
+                )
+            }
+        }
+        // 局部放大圈
+        drawCircle(
+            color = Brand.Warn.copy(alpha = 0.35f),
+            radius = r - 1f,
+            style = Stroke(width = 1.5f),
+        )
+    }
+}
+
 /** 品牌符号：双同心圆 + 缺口，取光圈叶片意象；全 Canvas 绘制，不使用图片资源。 */
 @Composable
 private fun LensMark(tint: Color = Brand.Accent) {
@@ -840,7 +898,7 @@ private fun InspectionBench(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 104.dp)
+                        .padding(top = 152.dp)
                         .background(Color(0xF7FBF7F1), RoundedCornerShape(12.dp))
                         .border(1.dp, tint.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
                         .clickable { locked = if (locked == id) null else id }
@@ -897,10 +955,15 @@ private fun InspectionBench(
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(text = region.id.displayName, color = Ink.Secondary, fontSize = 11.sp)
-                                Text(text = "${(cov * 100).toInt()}%", color = tint, fontSize = 11.sp)
+                                Text(
+                                    text = region.id.displayName,
+                                    color = Ink.Secondary,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(text = "${(cov * 100).toInt()}%", color = tint, fontSize = 10.sp)
                             }
                             Box(
                                 modifier = Modifier
@@ -1115,9 +1178,13 @@ private fun ModelLibraryPanel(
                 }
             }
         } else {
-            var expandedKey by remember(selectedKey) { mutableStateOf<String?>(selectedKey) }
+            var expandedKey by remember(selectedKey) { mutableStateOf<String?>(null) }
             val grouped = history.groupBy { it.modelKey }
-            LensSpec.models.map { it.key }.filter { grouped.containsKey(it) }.forEach { key ->
+            // 只保留最近两组：面板可用高度约 825dp，4 组全展开必然溢出（HANDOFF §7.11）
+            val groupKeys = LensSpec.models.map { it.key }
+                .filter { grouped.containsKey(it) }
+                .sortedByDescending { k -> grouped.getValue(k).maxOf { it.timestamp } }
+            groupKeys.take(2).forEach { key ->
                 val records = grouped.getValue(key)
                 val expanded = key == expandedKey
                 Row(
@@ -1144,7 +1211,7 @@ private fun ModelLibraryPanel(
                     )
                 }
                 if (expanded) {
-                    records.take(3).forEach { record ->
+                    records.take(2).forEach { record ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1257,10 +1324,24 @@ private fun InspectionReportPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 5.dp),
+                        .padding(vertical = if (read && region.flagged) 8.dp else 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = region.id.displayName, color = Ink.Primary, fontSize = 13.sp)
+                    if (read && region.flagged) {
+                        WearMacro(region = region, modifier = Modifier.size(60.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+                    Column {
+                        Text(text = region.id.displayName, color = Ink.Primary, fontSize = 13.sp)
+                        if (read && region.flagged) {
+                            Text(
+                                text = "${region.wearText} · 特写 ×3",
+                                color = Brand.Warn,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 3.dp),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = marker,
