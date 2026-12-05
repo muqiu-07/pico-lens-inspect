@@ -1,0 +1,16 @@
+# 统一行尾：文本入库存 LF，Windows 脚本出库 CRLF
+* text=auto eol=lf
+
+# 关键：Linux / macOS 上必须能直接执行 ./gradlew
+gradlew text eol=lf
+gradlew.bat text eol=crlf
+
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制，别做行尾转换
+*.jar binary
+*.png binary
+*.jpg binary
+*.mp4 binary
+*.apk binary

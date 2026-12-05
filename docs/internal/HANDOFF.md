@@ -1,11 +1,11 @@
 # HANDOFF — AI 镜头验收台（PICO Space Program 2026）
 
 > 新任务启动方式：把这句发给助手——
-> **「读 pico-lens-inspect/HANDOFF.md，按第 12 节继续。」**（3D 方案已定 A，无需再选）
-> 本文档是唯一可信的交接源；对话上下文不会跨任务保留。
+> **「读 pico-lens-inspect/docs/internal/HANDOFF.md，按第 12 节继续。」**（3D 方案已定 A，无需再选）
+> 本文档是开发过程手册（内部向），对外交付以仓库根目录 `README.md` 与 `SUBMISSION.md` 为准。
 > **最近核对：2026-12-05，已对照源码与模拟器实跑验证（P0–P6 收尾批次）。**
 >
-> **证据文件位置**：文中所有 `shots/xxx.png`、`shots/xxx.mp4` 都在工作机本地，`shots/` 与 `submit/` 均已写入 `.gitignore`（仓库体积考虑），**不随仓库分发**。交付/验收请以 `submit/` 目录为准（APK + 演示视频 + 主视觉 + 拖拽/钳制/复位/助手/换机型截图 + 提交清单）。换机器复现时，截图需按本文档记录的步骤重新抓取。
+> **证据文件位置**：文中所有 `shots/xxx.png`、`shots/xxx.mp4` 都在工作机本地，`shots/` 与 `submit/` 均已写入 `.gitignore`（仓库体积考虑），**不随仓库分发**。对外可用的 6 张证据图与 43 秒录屏已压缩归档进 `docs/figures/` 与 `docs/demo.mp4`。换机器复现时，截图需按本文档记录的步骤重新抓取。
 
 ---
 
