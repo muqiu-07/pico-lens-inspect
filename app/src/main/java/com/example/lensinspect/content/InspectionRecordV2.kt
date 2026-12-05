@@ -17,10 +17,20 @@ data class RegionFinding(
     val read: Boolean,
     val flagged: Boolean,
     val conclusion: String,
+    /** 超阈值点数；0 表示未超（或未读）。与 [FlagBasis.overBy] 同源。 */
+    val overBy: Int = 0,
+    /** 是否因拆修史触发复查。 */
+    val repairHit: Boolean = false,
 ) {
     /** 形如 `卡口螺纹 · 78% · ±0.03mm`，右栏明细行使用。 */
     val summaryLine: String
         get() = "$name · $wear% · ±" + "%.2f".format(toleranceMm) + "mm"
+
+    val basis: FlagBasis
+        get() = FlagBasis(thresholdHit = overBy > 0, overBy = overBy, repairedHit = repairHit)
+
+    /** 可审查的一句话依据，报告与导出共用。 */
+    val basisText: String get() = basis.describe(wear)
 }
 
 /**
@@ -47,6 +57,8 @@ data class InspectionRecordV2(
 ) {
     val flaggedFindings: List<RegionFinding> get() = regions.filter { it.flagged }
     val maxReadWear: Int get() = regions.filter { it.read }.maxOfOrNull { it.wear } ?: 0
+    /** 判定依据摘要，报告页底部一行。 */
+    val basisSummary: BasisSummary get() = basisSummaryOf(regions)
 }
 
 /** 判定规则：未读分区 > 0 → INCOMPLETE；否则 flagged > 0 → REVIEW；否则 PASS。 */

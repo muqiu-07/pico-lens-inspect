@@ -64,9 +64,10 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" \
 |---|---|---|
 | 源码 | `app/` | Kotlin + Compose，可直接 clone 后构建 |
 | 构建说明 | `README.md` §五 | 含无真机的模拟器运行路径 |
-| 演示录屏 | `docs/demo.mp4` | 43 秒，1920×1080（16:9 裁切拉近），3.9MB，模拟器实拍 |
-| 证据截图 | `docs/figures/` | 主视觉 / 拖动 / 钳制 / 复位 / 助手 / 切换机型，共 6 张 |
+| 演示录屏 | `docs/demo.mp4` | 54 秒，1920×1080（16:9 裁切拉近），5.3MB，模拟器实拍 + 章节字幕 |
+| 证据截图 | `docs/figures/` | 主视觉 / 刮擦剖面 / 报告依据 / 双镜头对比 / 助手 / 拖动中的面板，共 6 张 |
 | 功能与评分对照 | `README.md` §七 | 六维度逐项对应 |
+| 持续集成 | `.github/workflows/build.yml` | 每次 push 自动跑 45 例单测并产出 debug APK |
 | 已知限制 | `README.md` §八 | 主动声明无真机未验项，避免评委误判 |
 | 开发过程 | `docs/internal/` | 阶段计划、验收手记、方案评估（可选阅读） |
 | 许可 | `LICENSE` | Apache-2.0 |
@@ -75,10 +76,13 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" \
 
 | 时间 | 画面 | 讲解要点 |
 |---|---|---|
-| 0–8s | 四块面板同时入画 | 「一个空间里的验货工作台：左选镜头、中验货、右出结论、下推进度」 |
-| 8–20s | 手指刮过镜身，剖面发光，五分区依次点亮到 5/5 | 「磨损不是读出来的，是刮出来的——表面让开才看得见内部」 |
-| 20–30s | 右栏填入结论 + 明细 + 复检对比 | 「每条结论都带证据和与上次的差值，可导出、可追溯」 |
-| 30–43s | 面板拖动 → 撞界停住 → 平滑复位 | 「面板是空间里的实体，位置由你决定，但不会拖出视野」 |
+| 0–3s | 标题卡 | 「镜头验收台：刮开镜筒，看见磨损，留下证据」 |
+| 3–14s | 三步引导（刮镜身 / 拖面板 / 看结论） | 「第一次进来不用说明书，三步就把主流程走完」 |
+| 14–22s | 待刮状态 + 分区公差与拆修标注 | 「每段都有公差和拆修标记，读满两成即记为已检」 |
+| 22–37s | 镜身被刮开：剖面发光、五分区点亮到 5/5、松手愈合 | 「磨损不是读出来的，是刮出来的——表面让开才看得见内部」 |
+| 37–44s | 右栏「横向对比」页签：A/B 两支、指数、五行差值 | 「同一套公差横向比两支，差值落在哪个分区一眼看到」 |
+| 44–51s | 报告页逐条依据 + 面板拖动 → 撞界停住 → 复位 | 「每条结论都写明为什么，面板是实体但不会拖出视野」 |
+| 51–54s | 结尾卡 | 「全程离线、本地规则推理、数据不出设备」 |
 
 ---
 
@@ -114,8 +118,10 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" \
 - [ ] `README.md` 里的图片路径全部能显示（`docs/figures/*.jpg` 已入库）
 - [ ] `docs/demo.mp4` 在网页上能直接播放（H.264 + faststart）
 - [ ] LICENSE 与实际声明一致（Apache-2.0）
-- [ ] 单测全绿：`./gradlew :app:testDebugUnitTest` → 32 例
+- [ ] 单测全绿：`./gradlew :app:testDebugUnitTest` → 45 例
+- [ ] CI 最近一次 `build` 通过（README badge 为绿）
 - [ ] 构建通过：`./gradlew :app:assembleDebug`
+- [ ] release 产物已签名：`apksigner verify --print-certs app-release.apk` 显示 `CN=LENS VERDICT`（keystore 不入库）
 
 ### 表单侧
 
@@ -144,4 +150,4 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.example.lensinspect/.platform.LaunchActivity
 ```
 
-首启无需任何操作：9 秒后自动演示开始刮完五个分区，随后自动出报告并演示面板位姿。
+首启无需任何操作：三步引导各 6.5 秒自动推进，随后自动刮完五个分区 → 生成报告 → 切到对比页 4.8 秒 → 回到报告并演示面板位姿。再次进入（已完成引导）时自动演示提前到第 9 秒开始。

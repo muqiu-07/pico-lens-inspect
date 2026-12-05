@@ -75,6 +75,12 @@ internal fun reportText(record: InspectionRecordV2): String = buildString {
     appendLine("结论：${record.verdict.label}")
     appendLine(record.conclusionText)
     appendLine()
+    appendLine("判定依据")
+    appendLine("- 磨损阈值：≥ $FLAG_THRESHOLD% 进入复查（超出的整数点记为 pt）")
+    appendLine("- 拆修史：有则一票复查，与磨损高低无关")
+    appendLine("- 未读分区：只要存在，结论降级为「${Verdict.INCOMPLETE.label}」")
+    appendLine("- 本次摘要：${record.basisSummary.line}")
+    appendLine()
     appendLine("分区明细（已检 ${record.readCount}/${record.totalRegions}）")
     record.regions.forEach { finding ->
         val state = when {
@@ -85,6 +91,9 @@ internal fun reportText(record: InspectionRecordV2): String = buildString {
         val repair = if (finding.repaired) "拆修：有" else "拆修：无"
         val tolerance = "%.2f".format(finding.toleranceMm)
         appendLine("- ${finding.name}  磨损 ${finding.wear}%  公差 ±${tolerance}mm  $repair  $state")
+        if (finding.flagged) {
+            appendLine("    依据：${finding.basisText}〔${finding.basis.code}〕")
+        }
     }
     record.wearDeltaFromPrevious?.let { delta ->
         val sign = if (delta >= 0) "+" else ""

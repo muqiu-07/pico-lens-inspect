@@ -38,10 +38,13 @@ data class LensRegion(
     val pulseRateHz: Float,
     val note: String,
 ) {
-    val flagged: Boolean get() = wear >= 65 || repaired
+    val basis: FlagBasis get() = flagBasisOf(wear, repaired)
+    val flagged: Boolean get() = basis.triggered
     val toleranceText: String get() = "公差 ±%.2f mm".format(toleranceMm)
     val wearText: String get() = "磨损 $wear%"
     val repairText: String get() = if (repaired) "拆修史：有" else "拆修史：无"
+    /** 形如 `磨损 78% ≥ 阈值 65%（超 13 pt），且有拆修史`。 */
+    val reasonText: String get() = basis.describe(wear)
 }
 
 /**
@@ -132,7 +135,7 @@ class LensModel(
 
         private fun noteOf(wear: Int, repaired: Boolean) = when {
             repaired -> "拆修痕迹明显，建议重点复查"
-            wear >= 65 -> "磨损偏高，建议复查"
+            wear >= FLAG_THRESHOLD -> "磨损偏高，建议复查"
             wear >= 35 -> "中度磨损，可继续观察"
             else -> "状态良好"
         }

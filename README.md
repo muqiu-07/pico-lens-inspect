@@ -30,7 +30,13 @@
 ### 3. 证据链（可落盘 / 可复检 / 可导出）
 每次验收生成 schema v2 记录：时间戳、五分区明细、`verdict`、结论句、与上次的磨损差值、新增复查项。`force-stop` 后历史仍在（`filesDir/history.json`，损坏自动备份降级）。报告可导出 `.txt` / `.json`，走 `ACTION_SEND_MULTIPLE`，无接收方时落盘并提示目录。
 
-### 4. 验收助手（本地规则推理）
+### 4. 双镜头横向对比
+右栏第二个页签一次比两支：五分区磨损并排成柱，给出差值与方向；综合磨损指数按部件重要性加权（玻璃 1.35 / 光圈 1.2 / 马达 1.1 / 卡口与防抖 1.0），每处拆修史固定罚 12 分。结论先给胜负，再把差异落到具体分区——例如「差异最大：卡口螺纹 78% vs 34%」。指数是 `LensCompare.kt` 里的纯函数，界面不参与打分，评委可以逐行验算。
+
+### 5. 判定依据可审查
+每条结论都能追到规则：分区明细下直接写「依据：磨损 78% > 阈值 65%，超 13 pt，且有拆修史」；报告底部可展开三条规则原文（阈值 / 拆修一票 / 未读降级）。同一份 `FlagBasis` 同时喂给界面、导出的 txt/json 与单测，三处口径不会漂移。
+
+### 6. 验收助手（本地规则推理）
 右栏可切换到"验收助手"，支持三类追问，答案由 `verdictOf` / `projectWear` 与当前磨损参数**实时推导**，随刮擦进度变化：
 
 | 追问 | 回答依据 |
@@ -60,9 +66,11 @@
 
 底部 dock 右侧有「位姿演示」按钮，无人操作也能自动走一遍**跟手拖动 → 撞到钳制边界 → 平滑归位**；首次进入的自动演示结束后也会接一段，便于录屏与现场演示。
 
-| 拖动中 | 撞界钳制 | 平滑复位 |
+首次进入时走三步引导（6.5 秒一步，可点「跳过」）：中栏「在镜身上刮」→ 左栏「面板能拖」→ 右栏「看结论」。任一步开始刮擦即收起，完成后写 `lens_guide` prefs；左栏标题下方常驻「第一次用？看三步引导」可随时重放，清应用数据即回到首次状态。
+
+| 刮擦剖面 | 报告与判定依据 | 双镜头对比 |
 |---|---|---|
-| ![](docs/figures/02-drag.jpg) | ![](docs/figures/03-clamp.jpg) | ![](docs/figures/04-reset.jpg) |
+| ![](docs/figures/02-scrape.jpg) | ![](docs/figures/03-report.jpg) | ![](docs/figures/04-compare.jpg) |
 
 ---
 
@@ -103,9 +111,9 @@
 
 | 层 | 手段 | 覆盖内容 | 可信度 |
 |---|---|---|---|
-| 纯逻辑 | JVM 单测 **32 例**（`gradlew :app:testDebugUnitTest`） | `verdict` 三态、磨损外推、节拍时钟、位姿钳制、记录 schema、几何变换 | 高（可回归） |
+| 纯逻辑 | JVM 单测 **45 例**（`gradlew :app:testDebugUnitTest`） | `verdict` 三态、磨损外推、节拍时钟、位姿钳制、记录 schema、几何变换 | 高（可回归） |
 | 渲染 | 方形视口截图 + 逐帧比对 | 四面板完整入画、文字不出界、令牌生效、剖面/脉搏可见 | 高 |
-| 状态机 | 无障碍节点树驱动点击 | 切机型 → 归零 → 刮满 5/5 → 生成报告 → 历史 +1 → 复检对比条 | 高 |
+| 状态机 | 无障碍节点树驱动点击 + 应用内自动演示 | 三步引导 → 刮满 5/5 → 生成报告 → 历史 +1 → 对比页差值 → 位姿演示 | 高 |
 | 时序 | `logcat` 打点统计 | 节拍间隔 σ=1.04ms；帧时间 `p50=16.67ms` / `p95=33.33ms`（900 帧） | 高 |
 | 主观体验 | — | 触觉强弱、声像定位、passthrough 下可读性 | **待真机** |
 
@@ -134,12 +142,12 @@
 
 ### 4.5 已有证据
 
-- 演示录屏：[`docs/demo.mp4`](docs/demo.mp4)（43 秒，1920×1080，3.9MB）——首屏四面板 → 刮镜筒（剖面发光、五分区点亮到 5/5）→ 出报告（结论 + 明细 + 复检对比）→ 位姿拖拽与复位
-- 截图：[`docs/figures/`](docs/figures/) 共 6 张（主视觉 / 拖动 / 钳制 / 复位 / 验收助手 / 切换 100mm）
+- 演示录屏：[`docs/demo.mp4`](docs/demo.mp4)（54 秒，1920×1080，5.3MB，含章节字幕）——三步引导 → 刮镜筒（剖面发光、五分区点亮到 5/5）→ 出报告（结论 + 逐条依据）→ 双镜头对比 → 位姿拖拽与复位
+- 截图：[`docs/figures/`](docs/figures/) 共 6 张（主视觉 / 刮擦剖面 / 报告依据 / 横向对比 / 验收助手 / 拖动中的面板）
 
-| 验收助手 | 切换机型（状态归零） |
+| 验收助手（本地规则回答） | 拖动中的面板（撞界前） |
 |---|---|
-| ![](docs/figures/05-assistant.jpg) | ![](docs/figures/06-switch-100mm.jpg) |
+| ![](docs/figures/05-assistant.jpg) | ![](docs/figures/06-drag.jpg) |
 
 ---
 
@@ -147,7 +155,7 @@
 
 - **Kotlin 2.1.20 + Jetpack Compose + PICO Spatial SDK 6.2.8**（BOM）；`compileSdk / minSdk / targetSdk = 35`，JVM target 11
 - **零新增第三方依赖**：数据落盘只用 Android 内置 `org.json`，音频用 `AudioStreamPlayerController` 手写 PCM
-- 单测 **32 例**（记录 schema / verdict 三态 / 磨损外推 / 节拍时钟 / 位姿钳制 / 几何变换）
+- 单测 **45 例**（记录 schema / verdict 三态 / 判定依据 / 对比指数 / 磨损外推 / 节拍时钟 / 位姿钳制 / 几何变换）
 - 帧时间埋点：连续 900 帧采 p50/p95，`adb logcat -s FrameStats`
 
 ### 构建
@@ -178,7 +186,7 @@ adb shell am start -n com.example.lensinspect/.platform.LaunchActivity
 adb shell /system_ext/bin/pvrtracking_inject inject-hmd 1 0 0 0 0 0.05 0
 
 # 4) 录屏
-pico-cli capture record -o demo.mp4 -t 44
+pico-cli capture record -o demo.mp4 -t 55
 ```
 
 `adb reboot` 后需重新执行第 3 步，头姿会回到默认的 `x=-0.129`。
@@ -187,15 +195,26 @@ pico-cli capture record -o demo.mp4 -t 44
 
 ```
 app/src/main/java/com/example/lensinspect/content/
-  HomeStage.kt          # 三窗口入口、共享状态、验货台绘制（约 2400 行）
+  HomeStage.kt          # 四块 AttachmentPanel 的装配、共享状态、自动演示编排
+  StageChrome.kt        # 面板外框 / 拖拽条 / 页签 / 共享常量与折行工具
+  DockPanel.kt          # 底部进度条与主 CTA
+  BenchPanel.kt         # 验货台：刮擦命中、节拍触觉、自动演示
+  LibraryPanel.kt       # 机型库与验货历史
+  ReportPanel.kt        # 报告 / 对比 / 助手三页的宿主
+  ComparePanel.kt       # 双镜头对比页（页签 + 选择 + 差值）
+  Guide.kt              # 首次进入的三步引导气泡
+  Scene.kt              # 镜筒与全息工坊的 Canvas 绘制
+  ScrapeAudio.kt        # 48kHz PCM 合成与空间声源
   StageTheme.kt         # 设计令牌（Ink / Card / Brand / StageBg）
   PanelPose.kt          # 面板位姿与拖拽钳制
   LensSpec.kt           # 四款机型数据模型（几何/磨损/触觉参数）
+  VerdictRules.kt       # 判定阈值、FlagBasis、依据摘要（唯一真源）
+  LensCompare.kt       # 加权磨损指数与差值（纯函数）
   InspectionRecordV2.kt # 报告 schema v2 + verdictOf/conclusionOf/projectWear
   HistoryStore.kt       # history.json 落盘（org.json）
   ReportExport.kt       # txt/json 导出 + FileProvider
   BeatClock.kt          # 绝对节拍时钟
-app/src/test/java/...   # 32 例单元测试
+app/src/test/java/...   # 45 例单元测试
 ```
 
 ---
@@ -206,9 +225,10 @@ app/src/test/java/...   # 32 例单元测试
 .
 ├── app/                      # 应用源码（Kotlin + Compose）与单元测试
 ├── docs/
-│   ├── demo.mp4              # 43 秒演示录屏（模拟器拍摄，无真机）
-│   ├── figures/              # 证据截图（6 张，2160×2158 原图压缩）
+│   ├── demo.mp4              # 54 秒演示录屏（模拟器拍摄，无真机，含章节字幕）
+│   ├── figures/              # 证据截图（6 张，2160×2158 原图裁切）
 │   └── internal/             # 开发过程文档：阶段计划、验收手记、方案评估
+├── .github/workflows/        # CI：单测 + assembleDebug + 产物上传
 ├── tools/                    # 本机便捷脚本（含绝对路径，换机需自行修改）
 ├── gradle/ · gradlew · gradlew.bat
 ├── build.gradle.kts · settings.gradle.kts · gradle.properties
@@ -224,11 +244,11 @@ app/src/test/java/...   # 32 例单元测试
 | 维度 | 占比 | 本作对应 |
 |---|---|---|
 | 创新 | 25 | 用"刮开物体表面看剖面"作为验货主交互；三感同拍用绝对节拍对齐；验收助手把磨损数据变成可追问的结论 |
-| 功能设计 | 25 | 选镜 → 刮擦 → 判读 → 复检对比 → 导出报告 闭环；四机型四种结论形态；历史跨会话留存 |
+| 功能设计 | 25 | 选镜 → 刮擦 → 判读 → 双镜头对比 → 导出报告 闭环；四机型四种结论形态；历史跨会话留存 |
 | 界面视觉 | 15 | 浅色卡纸体系 + 单一强调色 + 巨号数字 + 证据特写圆 + 0 装饰噪音 |
-| 交互体验 | 15 | 四块空间面板 + 面板可拖拽/双击复位/位姿演示 + 空间音频声像 + 分区触觉编码 |
-| 完成度 | 10 | 32 例单测、可导出的证据链、README 与代码结构可被二次开发 |
-| 路演表现 | 10 | 43 秒演示录屏 + 面向真实痛点的一句话定位 |
+| 交互体验 | 15 | 四块空间面板 + 三步首启引导 + 面板可拖拽/双击复位/位姿演示 + 空间音频声像 + 分区触觉编码 |
+| 完成度 | 10 | 45 例单测、GitHub Actions CI、release 签名、可导出的证据链、README 与模块化代码 |
+| 路演表现 | 10 | 54 秒带章节字幕的演示录屏 + 面向真实痛点的一句话定位 |
 
 ---
 
@@ -237,6 +257,7 @@ app/src/test/java/...   # 32 例单元测试
 - **无真机**：触觉强度、passthrough 观感、空间音频的左右定位只在模拟器验证代码路径，未做真人听测/触测。补测清单见 [§4.4](#44-真机到手后-30-分钟的补测清单)。
 - **磨损与拆修数据为演示数据**，非真实镜头测量结果。
 - **面板拖拽的真机手势待验证**：`adb` 注入的触摸不进 Spatial 3D 面板（探针日志 0 条），Spatial 面板走手柄射线通道。拖动数学、钳制边界与复位路径由单测覆盖，并用「位姿演示」在模拟器里可视化跑通。
+- **对比指数的权重是启发式设定**（光学件高、机械件低、拆修罚 12 分），不是行业质检标准；它服务于「两支里挑一支」的相对判断，不替代专业检测。
 - 剖面波纹的 `+6px` 扩散环与孔洞半径接近，单帧截图显著性偏弱。
 - `tools/` 下脚本内写死了本机路径（`D:\JDK`、Android SDK 位置），仅在原作者机器上可直接运行。
 

@@ -112,6 +112,9 @@ internal fun InspectionRecordV2.toJson(): JSONObject = JSONObject().apply {
                         put("read", finding.read)
                         put("flagged", finding.flagged)
                         put("conclusion", finding.conclusion)
+                        put("overBy", finding.overBy)
+                        put("repairHit", finding.repairHit)
+                        put("basisCode", finding.basis.code)
                     },
                 )
             }
@@ -126,15 +129,21 @@ internal fun JSONObject.toRecordOrNull(): InspectionRecordV2? {
     val array = optJSONArray("regions") ?: JSONArray()
     val findings = (0 until array.length()).mapNotNull { index ->
         array.optJSONObject(index)?.let { obj ->
+            val wear = obj.optInt("wear")
+            val repaired = obj.optBoolean("repaired")
+            // 旧版本记录没有 overBy/repairHit，按同一套规则现算，避免历史条目显示空依据
+            val derived = flagBasisOf(wear, repaired)
             RegionFinding(
                 id = obj.optString("id"),
                 name = obj.optString("name"),
-                wear = obj.optInt("wear"),
+                wear = wear,
                 toleranceMm = obj.optDouble("toleranceMm", 0.0).toFloat(),
-                repaired = obj.optBoolean("repaired"),
+                repaired = repaired,
                 read = obj.optBoolean("read"),
                 flagged = obj.optBoolean("flagged"),
                 conclusion = obj.optString("conclusion"),
+                overBy = if (obj.has("overBy")) obj.optInt("overBy") else derived.overBy,
+                repairHit = if (obj.has("repairHit")) obj.optBoolean("repairHit") else derived.repairedHit,
             )
         }
     }
