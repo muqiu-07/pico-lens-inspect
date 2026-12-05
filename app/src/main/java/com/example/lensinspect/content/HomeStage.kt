@@ -5,7 +5,9 @@ import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -43,6 +45,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,6 +112,10 @@ private const val READ_THRESHOLD = 0.22f
 private const val BEAT_TAG = "LensBeat"
 /** 中窗内容放大倍率：让镜筒占满面板宽度（V4：纵向占比≥32%）。 */
 private const val CONTENT_ZOOM = 1.45f
+/** 刮擦笔画点数上限（P5.1）：超出按 2:1 抽稀，避免长刮时 Path 无限增长。 */
+private const val MAX_STROKES = 240
+/** 愈合后残留痕迹上限。 */
+private const val MAX_TRACES = 120
 
 private fun verdictColor(verdict: Verdict): Color = when (verdict) {
     Verdict.PASS -> Pass
@@ -593,7 +600,11 @@ private fun InspectionBench(
 
     val heal = remember { Animatable(1f) }
     val pulse = remember { Animatable(0f) }
-    val zoom by animateFloatAsState(if (locked != null) 1.35f else 1f, tween(320))
+    // 放大用弹性曲线：高级感主要来自曲线而非颜色（V7）
+    val zoom by animateFloatAsState(
+        targetValue = if (locked != null) 1.35f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+    )
     // 三感共用的绝对时间节拍：触觉按 t0 + n*interval 对齐，视觉读同一相位
     val beatClock = remember { BeatClock() }
     val beatFraction by produceState(0f, scraping, activeRegion) {
@@ -637,7 +648,23 @@ private fun InspectionBench(
         if (p.y !in model.skinTop..model.skinBottom) return
         val region = model.regionAt(p.x) ?: return
         activeRegion = region.id
-        if (strokes.none { (it - p).getDistance() < 4f }) strokes.add(p)
+        if (strokes.none { (it - p).getDistance() < 6f }) {
+            // 上限 240 点：超出后按 2:1 均匀抽稀，保留首尾（P5.1）
+            if (strokes.size >= MAX_STROKES) {
+                val tail = strokes.last()
+                val kept = ArrayList<Offset>(strokes.size / 2 + 2)
+                kept.add(strokes.first())
+                var i = 1
+                while (i < strokes.size - 1) {
+                    kept.add(strokes[i])
+                    i += 2
+                }
+                kept.add(tail)
+                strokes.clear()
+                strokes.addAll(kept)
+            }
+            strokes.add(p)
+        }
         mark(region, p)
     }
 
@@ -665,6 +692,7 @@ private fun InspectionBench(
         scope.launch {
             heal.animateTo(0f, tween(420))
             strokes.forEachIndexed { index, point -> if (index % 4 == 0) traces.add(point) }
+            while (traces.size > MAX_TRACES) traces.removeAt(0)
             strokes.clear()
             heal.snapTo(1f)
         }
@@ -740,6 +768,22 @@ private fun InspectionBench(
         } else {
             audio.stop()
         }
+    }
+
+    // P5.3 帧时间埋点：连续采 300 帧打 p50/p95，供性能验收对照
+    LaunchedEffect(Unit) {
+        val deltas = ArrayList<Long>(920)
+        var prev = 0L
+        while (deltas.size < 900) {
+            withFrameNanos { now ->
+                if (prev != 0L) deltas.add(now - prev)
+                prev = now
+            }
+        }
+        deltas.sort()
+        val p50 = deltas[deltas.size / 2] / 1_000_000.0
+        val p95 = deltas[(deltas.size * 95) / 100] / 1_000_000.0
+        Log.i("FrameStats", "p50=%.2fms p95=%.2fms n=%d".format(p50, p95, deltas.size))
     }
 
     // 环境背景以 4.4 秒一轮缓慢呼吸；与触觉频率解耦，避免高对比局部闪烁
