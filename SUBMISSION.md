@@ -64,7 +64,7 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" \
 |---|---|---|
 | 源码 | `app/` | Kotlin + Compose，可直接 clone 后构建 |
 | 构建说明 | `README.md` §五 | 含无真机的模拟器运行路径 |
-| 演示录屏 | `docs/demo.mp4` | 43 秒，1280 宽，1.5MB，模拟器实拍 |
+| 演示录屏 | `docs/demo.mp4` | 43 秒，1920×1080（16:9 裁切拉近），3.9MB，模拟器实拍 |
 | 证据截图 | `docs/figures/` | 主视觉 / 拖动 / 钳制 / 复位 / 助手 / 切换机型，共 6 张 |
 | 功能与评分对照 | `README.md` §七 | 六维度逐项对应 |
 | 已知限制 | `README.md` §八 | 主动声明无真机未验项，避免评委误判 |
