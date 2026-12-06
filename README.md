@@ -250,7 +250,7 @@ app/src/test/java/...   # 45 例单元测试
 | 功能设计 | 25 | 选镜 → 刮擦 → 判读 → 双镜头对比 → 导出报告 闭环；四机型四种结论形态；历史跨会话留存 |
 | 界面视觉 | 15 | 浅色卡纸体系 + 单一强调色 + 巨号数字 + 证据特写圆 + 0 装饰噪音 |
 | 交互体验 | 15 | 四块空间面板 + 三步首启引导 + 面板可拖拽/双击复位/位姿演示 + 空间音频声像 + 分区触觉编码 |
-| 完成度 | 10 | 45 例单测、GitHub Actions CI、release 签名、可导出的证据链、README 与模块化代码 |
+| 完成度 | 10 | 45 例单测、GitHub Actions CI、release 签名、可导出的证据链、README 与模块化代码、[`EXTENDING.md`](EXTENDING.md) 扩展指南 |
 | 路演表现 | 10 | 54 秒带章节字幕的演示录屏 + 面向真实痛点的一句话定位 |
 
 ---
@@ -268,12 +268,17 @@ app/src/test/java/...   # 45 例单元测试
 
 ## 九、二次开发
 
-代码按"数据 / 状态 / 绘制"三层切开，可替换的部分：
+完整的改动指南见 [`EXTENDING.md`](EXTENDING.md)，含接口草案与每处改动会引发的编译错误。速览：
 
-- `LensSpec.kt`：新增机型只需追加一条 `LensModel`（几何 + 五分区磨损 + 触觉参数）
-- `StageTheme.kt`：改令牌即可整体换肤，组件层不写死颜色
-- `InspectionRecordV2.kt`：纯函数，可独立复用到其他质检领域
-- `ReportExport.kt`：报告导出格式集中在此，可替换为对接真实质量系统
+- **加一款镜头**：`LensSpec.models` 追加一条 `LensModel`，约 5 分钟（[§1](EXTENDING.md#1-加一款镜头约-5-分钟)）
+- **换成真实检测**：实现 `WearSource` 接口替换硬编码的 `wearProfile`，下游判定 / 对比 / 导出全部自动跟随（[§2](EXTENDING.md#2-把演示数据换成真实检测这一步最重要)）
+- **改判定阈值**：`VerdictRules.kt` 顶部两个常量，改完所有出口同步（[§3](EXTENDING.md#3-改判定规则)）
+- **改触觉手感**：`LensRegion.hapticPattern()` 是唯一出口，三行映射编码精度 / 磨损 / 拆修史（[§5](EXTENDING.md#5-改触觉手感)）
+- **改空间音频**：实时 PCM 合成 + 点声源，改 `SoundProfile` 与 `setPosition`（[§6](EXTENDING.md#6-改空间音频)）
+- **换皮肤**：`StageTheme.kt` 令牌，组件层不写死色值（[§8](EXTENDING.md#8-换皮肤)）
+
+`LensSpec` / `VerdictRules` / `LensCompare` / `InspectionRecordV2` / `ReportExport` 全是纯 Kotlin 纯函数，
+不依赖 PICO SDK，`./gradlew testDebugUnitTest` 即可验证（45 例，见 [§9](EXTENDING.md#9-没有头显也能验证)）。
 
 ---
 
